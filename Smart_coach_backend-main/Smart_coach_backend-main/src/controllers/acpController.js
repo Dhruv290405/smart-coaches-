@@ -1,6 +1,5 @@
 const AcpModel = require('../models/acpModel');
 const rbac = require('../utils/rbac');
-const { broadcastPushNotification } = require('../utils/notificationService');
 const BLOCKED_COACHES = ['205063'];
 let cachedBlockedCoaches = new Set();
 let lastCacheUpdate = 0;
@@ -87,30 +86,6 @@ const receiveAcpData = async (req, res) => {
             if (currentCount > 0) {
                 await AcpModel.saveCriticalEvent(assetData);
                 await AcpModel.updateLiveStatus(assetData, 'TRIGGER');
-                const now = new Date();
-                const pad = (n) => String(n).padStart(2, '0');
-                const formattedTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-                const coachNo = techCoachNo || rawAssetName || 'Unknown';
-                const trainNo = assetData.train_no || 'Unknown';
-                const deviceId = rawAssetName || techCoachNo || 'Unknown';
-                const alertText = `Alert: ACP Obstruction in Train ${trainNo}, Coach_Unique Id ${coachNo} | ${formattedTime}`;
-
-                await broadcastPushNotification(
-                    alertText,
-                    alertText,
-                    'ACP',
-                    {
-                        module: 'acp',
-                        coach_no: coachNo,
-                        train_no: trainNo,
-                        count: currentCount,
-                        location: assetData.train_location,
-                    },
-                    {
-                        location: assetData.train_location,
-                        division: assetData.train_location,
-                    }
-                );
             } else {
                 await AcpModel.updateLiveStatus(assetData, 'HEARTBEAT');
             }

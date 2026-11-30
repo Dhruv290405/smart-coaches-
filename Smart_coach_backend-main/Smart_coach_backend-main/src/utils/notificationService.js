@@ -106,6 +106,14 @@ const SCOPED_MODULES = new Set([
   'brake_binding',
 ]);
 
+const ACP_ALERT_NOTIFICATIONS_ENABLED = false;
+
+function isAcpAlertNotification(type, data = {}, scope = {}) {
+  if (ACP_ALERT_NOTIFICATIONS_ENABLED) return false;
+  return String(type || '').trim().toUpperCase() === 'ACP'
+    || String(scope.module || data.module || '').trim().toLowerCase() === 'acp';
+}
+
 function resolveModuleKey(type, data = {}) {
   const fromData = data && data.module ? String(data.module) : null;
   const mappedType = TYPE_TO_MODULE[type] || null;
@@ -304,6 +312,8 @@ async function sendPushNotification(fcmToken, title, body, data = {}) {
  */
 async function broadcastPushNotification(title, body, type, data = {}, scope = {}) {
   try {
+    if (isAcpAlertNotification(type, data, scope)) return;
+
     const moduleKey = scope.module || resolveModuleKey(type, data);
     const location = scope.location || data.location || data.train_location || null;
 
@@ -358,6 +368,8 @@ async function getTesterUserId() {
 
 async function saveInAppNotifications(title, body, type, userIds) {
   try {
+    if (isAcpAlertNotification(type)) return;
+
     let ids = userIds ? [...userIds] : null;
     if (!ids) {
       const { data: rows, error } = await supabaseAdmin
@@ -413,6 +425,8 @@ async function saveInAppNotifications(title, body, type, userIds) {
  */
 async function saveInAppNotificationForAllUsers(title, body, type, scope = {}) {
   try {
+    if (isAcpAlertNotification(type, {}, scope)) return;
+
     const moduleKey = scope.module || resolveModuleKey(type, {});
     const location = scope.location || null;
     const { tokens, userIds } = await resolveRecipients(moduleKey, location);
