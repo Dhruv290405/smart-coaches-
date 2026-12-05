@@ -134,10 +134,10 @@ async function dispatch(row) {
       fault_name: 'ACP Obstruction',
       count: row.count_value,
       severity: 'critical',
-      send_sms: true,
+      send_sms: false,
       location,
     },
-    { module: 'acp', location }
+    { module: 'acp', location, email: false, sms: false }
   );
 }
 

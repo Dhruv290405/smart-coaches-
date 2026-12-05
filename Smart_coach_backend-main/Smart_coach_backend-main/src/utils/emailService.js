@@ -2,7 +2,7 @@ const supabaseAdmin = require('../config/supabaseAdmin');
 
 const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
-const DEFAULT_ALERT_TYPES = 'BRAKE_BINDING,CR_OVERCHARGE,HOT_AXLE,ACP,ODOUR';
+const DEFAULT_ALERT_TYPES = 'BRAKE_BINDING,CR_OVERCHARGE,HOT_AXLE,ODOUR';
 
 // In-memory throttle state (resets on server restart, which is fine).
 const lastSentByKey = new Map();

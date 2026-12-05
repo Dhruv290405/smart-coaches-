@@ -18,6 +18,7 @@ const DLT_CONTENT_TEMPLATE = `SmartCoaches Railway Coach Monitoring Alert: {#var
  */
 function shouldSendSmsForAlert(type, payload = {}, severity = 'warning') {
   if (payload.send_sms === false) return false;
+  if (isAcpAlert(type, payload)) return false;
 
   const t = String(type || '').toUpperCase();
   const sev = String(severity || '').toLowerCase();
@@ -106,10 +107,9 @@ const SCOPED_MODULES = new Set([
   'brake_binding',
 ]);
 
-const ACP_ALERT_NOTIFICATIONS_ENABLED = false;
+const ACP_SMS_EMAIL_ENABLED = false;
 
-function isAcpAlertNotification(type, data = {}, scope = {}) {
-  if (ACP_ALERT_NOTIFICATIONS_ENABLED) return false;
+function isAcpAlert(type, data = {}, scope = {}) {
   return String(type || '').trim().toUpperCase() === 'ACP'
     || String(scope.module || data.module || '').trim().toLowerCase() === 'acp';
 }
@@ -312,8 +312,6 @@ async function sendPushNotification(fcmToken, title, body, data = {}) {
  */
 async function broadcastPushNotification(title, body, type, data = {}, scope = {}) {
   try {
-    if (isAcpAlertNotification(type, data, scope)) return;
-
     const moduleKey = scope.module || resolveModuleKey(type, data);
     const location = scope.location || data.location || data.train_location || null;
 
@@ -327,8 +325,10 @@ async function broadcastPushNotification(title, body, type, data = {}, scope = {
     // Email channel (Brevo) — only for allow-listed alert types, throttled.
     // When a location is known, email only users whose data scope matches it.
     // scope.email === false skips email for this alert (e.g. odour warnings).
-    if (scope.email !== false) {
+    if (scope.email !== false && (ACP_SMS_EMAIL_ENABLED || !isAcpAlert(type, data, scope))) {
+      if (scope.email !== false && (ACP_SMS_EMAIL_ENABLED || !isAcpAlert(type, {}, scope))) {
       await emailService.sendAlertEmails(userIds, title, body, type, { location });
+    }
     }
 
     // SMS channel — location-scoped, severity-based recipient filtering.
@@ -368,8 +368,6 @@ async function getTesterUserId() {
 
 async function saveInAppNotifications(title, body, type, userIds) {
   try {
-    if (isAcpAlertNotification(type)) return;
-
     let ids = userIds ? [...userIds] : null;
     if (!ids) {
       const { data: rows, error } = await supabaseAdmin
@@ -425,8 +423,6 @@ async function saveInAppNotifications(title, body, type, userIds) {
  */
 async function saveInAppNotificationForAllUsers(title, body, type, scope = {}) {
   try {
-    if (isAcpAlertNotification(type, {}, scope)) return;
-
     const moduleKey = scope.module || resolveModuleKey(type, {});
     const location = scope.location || null;
     const { tokens, userIds } = await resolveRecipients(moduleKey, location);

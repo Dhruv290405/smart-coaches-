@@ -346,7 +346,8 @@ const startServer = async () => {
       startBrakeFaultWatcher();
       const { startOdourAlertWatcher } = require('./src/services/odourAlertWatcher');
       startOdourAlertWatcher();
-      console.log('⏸️  ACP alert watcher disabled; ACP data updates remain enabled.');
+      const { startAcpAlertWatcher } = require('./src/services/acpAlertWatcher');
+      startAcpAlertWatcher();
       const { startHamsAlertWatcher } = require('./src/services/hamsAlertWatcher');
       startHamsAlertWatcher();
       const { startWeeklyReportScheduler } = require('./src/services/weeklyReport.service');
