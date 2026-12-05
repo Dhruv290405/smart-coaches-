@@ -58,7 +58,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyAN-sb95vrPqtJDLcbCZqdDDqbV3rirU4Y',
-    appId: '1:507548863430:android:dbee692fde40dd3fc1c0c7',
+    appId: '1:507548863430:android:4748cda60423970ec1c0c7',
     messagingSenderId: '507548863430',
     projectId: 'smart-coach-e3b01',
     storageBucket: 'smart-coach-e3b01.firebasestorage.app',

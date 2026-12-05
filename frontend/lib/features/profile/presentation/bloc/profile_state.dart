@@ -20,3 +20,5 @@ class ProfileFailure extends ProfileState {
 }
 
 class ProfileLogoutSuccess extends ProfileState {}
+
+class ProfileAccountDeleted extends ProfileState {}

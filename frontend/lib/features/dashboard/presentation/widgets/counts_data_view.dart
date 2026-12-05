@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:sizer/sizer.dart';
+import 'package:smart_coach_new/core/config/sdui_icon_registry.dart';
+import 'package:smart_coach_new/core/config/sdui_schema.dart';
 import 'package:smart_coach_new/features/dashboard/domain/entities/dashboard_item.dart';
 
 class CountsDataView extends StatelessWidget {
@@ -12,6 +14,9 @@ class CountsDataView extends StatelessWidget {
   final int moderate;
   final int normalState;
   final int acpDeployed;
+  final List<SduiDashboardCard>? remoteCards;
+  final Map<String, dynamic> extraCounts;
+  final void Function(SduiDashboardCard card)? onCardTap;
 
   const CountsDataView({
     super.key,
@@ -24,70 +29,56 @@ class CountsDataView extends StatelessWidget {
     required this.moderate,
     required this.normalState,
     this.acpDeployed = 0,
+    this.remoteCards,
+    this.extraCounts = const {},
+    this.onCardTap,
   });
+
+  String _resolveValue(SduiDashboardCard card) {
+    if (card.staticValue != null && card.staticValue!.isNotEmpty) {
+      return card.staticValue!;
+    }
+    switch (card.valueKey) {
+      case 'totalTrains':
+        return totalTrains.toString();
+      case 'smartCoaches':
+        return smartCoaches.toString();
+      case 'activeDevices':
+        return activeDevices.toString();
+      case 'activeSensors':
+        return activeSensors.toString();
+      case 'acpDeployed':
+        return acpDeployed.toString();
+      case 'criticalAlerts':
+        return criticalAlerts.toString();
+      case 'warnings':
+        return warnings.toString();
+      case 'moderate':
+        return moderate.toString();
+      case 'normalState':
+        return normalState.toString();
+      default:
+        return (extraCounts[card.valueKey] ?? 0).toString();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final List<DashboardItem> items = [
-      DashboardItem(
-        title: 'Total Trains',
-        value: totalTrains.toString(),
-        icon: Icons.train,
-        color: Colors.blue,
-      ),
-      DashboardItem(
-        title: 'Smart Coaches',
-        value: smartCoaches.toString(),
-        icon: Icons.directions_bus,
-        color: Colors.purple,
-      ),
-      DashboardItem(
-        title: 'Active Devices',
-        value: activeDevices.toString(),
-        icon: Icons.devices,
-        color: Colors.green,
-      ),
-      DashboardItem(
-        title: 'Active Sensors',
-        value: activeSensors.toString(),
-        icon: Icons.sensors,
-        color: Colors.teal,
-      ),
-      DashboardItem(
-        title: 'ACP Monitoring',
-        value: acpDeployed.toString(),
-        icon: Icons.security,
-        color: Colors.indigo,
-      ),
-      DashboardItem(
-        title: 'Critical Alerts',
-        value: criticalAlerts.toString(),
-        icon: Icons.error,
-        color: Colors.red,
-        showTextInColor: true,
-      ),
-      DashboardItem(
-        title: 'Warnings',
-        value: warnings.toString(),
-        icon: Icons.warning_amber,
-        color: Colors.orange,
-        showTextInColor: true,
-      ),
-      DashboardItem(
-        title: 'Moderate',
-        value: moderate.toString(),
-        icon: Icons.error_outline,
-        color: const Color(0xFFC0AF6A),
-        showTextInColor: true,
-      ),
-      DashboardItem(
-        title: 'Normal State',
-        value: normalState.toString(),
-        icon: Icons.check_circle_outline,
-        color: Colors.green,
-        showTextInColor: true,
-      ),
-    ];
+    final activeCards = (remoteCards != null && remoteCards!.isNotEmpty)
+        ? remoteCards!
+        : SduiConfig.defaultDashboardCards;
+
+    final List<DashboardItem> items = activeCards
+        .map(
+          (card) => DashboardItem(
+            title: card.title,
+            value: _resolveValue(card),
+            icon: SduiIconRegistry.iconFor(card.icon),
+            color: SduiIconRegistry.colorFromHex(card.colorHex),
+            showTextInColor: card.showTextInColor,
+          ),
+        )
+        .toList();
 
     return GridView.builder(
       itemCount: items.length,
@@ -100,7 +91,15 @@ class CountsDataView extends StatelessWidget {
         childAspectRatio: 1.7,
       ),
       itemBuilder: (context, index) {
-        return Container(
+        final item = items[index];
+        final cardDef = activeCards[index];
+        final hasAction = onCardTap != null &&
+            ((cardDef.route != null && cardDef.route!.isNotEmpty) ||
+                (cardDef.dynamicModuleKey != null &&
+                    cardDef.dynamicModuleKey!.isNotEmpty) ||
+                (cardDef.webUrl != null && cardDef.webUrl!.isNotEmpty));
+
+        final cardWidget = Container(
           padding: EdgeInsets.symmetric(horizontal: 3.w, vertical: 2.h),
           decoration: BoxDecoration(
             color: Colors.white,
@@ -122,7 +121,7 @@ class CountsDataView extends StatelessWidget {
                 children: [
                   Flexible(
                     child: Text(
-                      items[index].title,
+                      item.title,
                       maxLines: 2,
                       style: TextStyle(
                         fontSize: 12.sp,
@@ -134,26 +133,29 @@ class CountsDataView extends StatelessWidget {
                     padding: EdgeInsets.all(1.5.w),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: items[index].color.withValues(alpha: 0.13),
+                      color: item.color.withValues(alpha: 0.13),
                     ),
-                    child: Icon(items[index].icon,
-                        color: items[index].color, size: 13.sp),
+                    child: Icon(item.icon, color: item.color, size: 13.sp),
                   ),
                 ],
               ),
               Text(
-                items[index].value,
+                item.value,
                 maxLines: 1,
                 style: TextStyle(
                   fontSize: 16.sp,
                   fontWeight: FontWeight.w700,
-                  color: items[index].showTextInColor
-                      ? items[index].color
-                      : Colors.black87,
+                  color: item.showTextInColor ? item.color : Colors.black87,
                 ),
               ),
             ],
           ),
+        );
+
+        if (!hasAction) return cardWidget;
+        return GestureDetector(
+          onTap: () => onCardTap!(cardDef),
+          child: cardWidget,
         );
       },
     );

@@ -27,6 +27,7 @@ import 'package:smart_coach_new/routes/app_router.dart';
 import 'core/theme/app_theme.dart';
 import 'core/network/api_constants.dart';
 import 'core/config/remote_app_config.dart';
+import 'core/config/sdui_service.dart';
 
 final Logger _log = Logger('Main');
 
@@ -112,6 +113,8 @@ Future<void> main() async {
   };
 
   await _loadApiBaseUrl();
+  await SduiService.instance.loadCached();
+  SduiService.instance.refresh();
   await configureDependencies();
   Logger.setLevel(LogLevel.debug);
 

@@ -46,6 +46,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         if (state is ProfileLogoutSuccess) {
           context.go(AppRouter.loginRoute);
         }
+
+        if (state is ProfileAccountDeleted) {
+          ToastMessageUtils.showMessage(context, 'Your account has been deleted.');
+          context.go(AppRouter.loginRoute);
+        }
       },
       child: Scaffold(
         backgroundColor: ColorConstants.screenBgColor,
@@ -228,6 +233,29 @@ class _ProfileScreenState extends State<ProfileScreen> {
               color: Colors.red[600],
             ),
             SizedBox(height: 2.h),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _showDeleteAccountDialog,
+                icon: Icon(Icons.delete_outline, color: Colors.red[700], size: 16.sp),
+                label: Text(
+                  'Request Account Deletion',
+                  style: TextStyle(
+                    fontSize: 11.5.sp,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.red[700],
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: Colors.red.shade300),
+                  padding: EdgeInsets.symmetric(vertical: 1.5.h),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(2.5.w),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(height: 2.h),
           ],
         ),
       ),
@@ -262,6 +290,47 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _showDeleteAccountDialog() {
+    showDialog(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: Text(
+            'Delete Account',
+            style: TextStyle(fontSize: 14.sp, fontWeight: FontWeight.bold),
+          ),
+          content: Text(
+            'This will deactivate your account and remove your personal profile details and notification tokens. Operational logs remain anonymized. Are you sure you want to continue?',
+            style: TextStyle(fontSize: 11.5.sp),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(
+                'Cancel',
+                style: TextStyle(fontSize: 11.sp, color: Colors.grey[600]),
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                _profileBloc.add(DeleteAccountRequested());
+              },
+              child: Text(
+                'Confirm Delete',
+                style: TextStyle(
+                  fontSize: 11.sp,
+                  color: Colors.red[700],
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 

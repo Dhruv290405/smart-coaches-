@@ -3,6 +3,8 @@ const userModel = require('../models/user.model');
 const { successResponse, errorResponse } = require('../utils/response');
 const roleModel = require('../models/role.model.js');
 const emailOtpService = require('../utils/emailOtpService');
+const supabaseAdmin = require('../config/supabaseAdmin');
+const { invalidateUserCache } = require('../middleware/auth.middleware');
 
 
 const authController = {
@@ -69,6 +71,8 @@ const authController = {
         return errorResponse(res, 'Your account is pending approval from admin', 403);
       } else if (user.approval_status === "Rejected") {
         return errorResponse(res, 'Your account has been rejected by admin', 403);
+      } else if (user.approval_status === "Deleted") {
+        return errorResponse(res, 'This account has been deleted', 403);
       }
 
       // Profile lookup (DB) and password check (bcrypt) are independent: run
@@ -256,6 +260,39 @@ const authController = {
       const result = emailOtpService.verifyOtp(email, otp);
       if (!result.success) return errorResponse(res, result.message, 400);
       return successResponse(res, result.message);
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async deleteAccount(req, res, next) {
+    try {
+      const userId = req.user.user_id;
+      const user = await userModel.findOne({ user_id: userId });
+      if (!user) {
+        return errorResponse(res, 'User not found', 404);
+      }
+      const suffix = `${userId}_${Date.now()}`;
+      await userModel.update(userId, {
+        approval_status: 'Deleted',
+        status: 'Inactive',
+        first_name: 'Deleted',
+        last_name: 'User',
+        email: `deleted_${suffix}@deleted.local`,
+        mobile_number: `del_${suffix}`.slice(0, 20),
+        employee_id: null,
+        pan_card_no: null,
+        aadhar_no: null,
+      });
+      const { error: fcmError } = await supabaseAdmin
+        .from('user_fcm_tokens')
+        .delete()
+        .eq('user_id', userId);
+      if (fcmError) {
+        console.warn('FCM cleanup during account deletion failed:', fcmError.message);
+      }
+      invalidateUserCache(userId);
+      return successResponse(res, 'Account deleted successfully');
     } catch (error) {
       next(error);
     }

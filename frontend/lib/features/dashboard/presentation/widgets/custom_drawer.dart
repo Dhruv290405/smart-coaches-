@@ -11,6 +11,9 @@ import 'package:smart_coach_new/core/utils/prefs.dart';
 import 'package:smart_coach_new/routes/app_router.dart';
 import 'package:smart_coach_new/core/widgets/notification_permission_dialog.dart';
 import 'package:smart_coach_new/core/config/remote_app_config.dart';
+import 'package:smart_coach_new/core/config/sdui_icon_registry.dart';
+import 'package:smart_coach_new/core/config/sdui_schema.dart';
+import 'package:smart_coach_new/core/config/sdui_service.dart';
 
 class CustomDrawer extends StatefulWidget {
   const CustomDrawer({super.key});
@@ -78,8 +81,14 @@ class _CustomDrawerState extends State<CustomDrawer> {
             .value)
         : null;
 
-    bool isModuleAllowed(String label) {
-      final key = _moduleKeyFor(label);
+    return ValueListenableBuilder<SduiConfig>(
+      valueListenable: SduiService.instance.config,
+      builder: (context, sduiConfig, _) {
+        bool isModuleAllowed(String label) {
+          final key = _moduleKeyFor(label);
+          if (key.isNotEmpty && sduiConfig.hiddenDrawerKeys.contains(key.toLowerCase())) {
+            return false;
+          }
       if (roleId == 1) return true;
       if (allowedModules == null || allowedModules.isEmpty) {
         if (key == 'odour' || key == 'hot_axle' || key == 'bc_pressure') {
@@ -275,6 +284,28 @@ class _CustomDrawerState extends State<CustomDrawer> {
                 ),
               ],
             ),
+            ...sduiConfig.extraMenuItems
+                .where((m) => SduiConfig.matchesScope(
+                      divisions: m.divisions,
+                      roles: m.roles,
+                      userDivision: divisionName,
+                      userRoleId: roleId,
+                    ))
+                .map((m) => _drawerItem(
+                      m.title,
+                      icon: SduiIconRegistry.iconFor(m.icon, fallback: Icons.widgets_outlined),
+                      badge: m.badge,
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        if (m.targetType == 'native') {
+                          context.push(m.target);
+                        } else if (m.targetType == 'web') {
+                          context.push(AppRouter.webModuleRoute, extra: {'title': m.title, 'url': m.target});
+                        } else {
+                          context.push('${AppRouter.dynamicModuleBaseRoute}/${Uri.encodeComponent(m.target)}', extra: {'title': m.title});
+                        }
+                      },
+                    )),
             const Divider(height: 20),
             _drawerItem(
               'Notification Settings',
@@ -287,6 +318,8 @@ class _CustomDrawerState extends State<CustomDrawer> {
           ],
         ),
       ),
+        );
+      },
     );
   }
 
@@ -332,6 +365,7 @@ class _CustomDrawerState extends State<CustomDrawer> {
   Widget _drawerItem(
     String label, {
     IconData? icon,
+    String? badge,
     required VoidCallback onTap,
   }) {
     return ListTile(
@@ -340,9 +374,29 @@ class _CustomDrawerState extends State<CustomDrawer> {
       minLeadingWidth: 0,
       visualDensity: VisualDensity(horizontal: -2),
       leading: icon != null ? Icon(icon, size: 18.sp) : null,
-      title: Text(
-        label,
-        style: TextStyle(fontSize: 12.sp, fontWeight: FontWeight.normal),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 12.sp, fontWeight: FontWeight.normal),
+            ),
+          ),
+          if (badge != null && badge.isNotEmpty) ...[
+            SizedBox(width: 2.w),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F2A5C),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                badge,
+                style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ],
       ),
       onTap: onTap,
     );

@@ -24,6 +24,10 @@ function setCachedUser(userId, user) {
   _userCache.set(userId, { user: { ...user }, at: Date.now() });
 }
 
+function invalidateUserCache(userId) {
+  if (userId != null) _userCache.delete(userId);
+}
+
 // Middleware to verify JWT token
 const authenticate = async (req, res, next) => {
   try {
@@ -207,5 +211,6 @@ module.exports = {
   authenticate,
   authorize,
   authorizeByToken,
-  authorizeDashboard
+  authorizeDashboard,
+  invalidateUserCache
 };

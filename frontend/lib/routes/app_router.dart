@@ -43,6 +43,8 @@ import '../features/reports_and_alerts/break_binding/presentation/brake_binding_
 import '../features/coach_dashboard/presentation/bloc/coach_dashboard_bloc.dart';
 import '../features/coach_dashboard/presentation/coach_dashboard_screen.dart';
 import '../features/passenger_service/presentation/hardware_issue_report_screen.dart';
+import 'package:smart_coach_new/features/dynamic_module/dynamic_module_screen.dart';
+import 'package:smart_coach_new/features/web_module/web_module_screen.dart';
 
 class AppRouter {
   static String? pendingNotificationRoute;
@@ -74,6 +76,8 @@ class AppRouter {
   static const String alertsRoute = '/alerts';
   static const String coachDashboardRoute = '/coach_dashboard';
   static const String serviceRequestReportRoute = '/service-request-report';
+  static const String dynamicModuleBaseRoute = '/dynamic_module';
+  static const String webModuleRoute = '/web_module';
 
   static final router = GoRouter(
     initialLocation: splashRoute,
@@ -261,6 +265,24 @@ class AppRouter {
       GoRoute(
         path: serviceRequestReportRoute,
         builder: (context, state) => const HardwareIssueReportScreen(),
+      ),
+      GoRoute(
+        path: '$dynamicModuleBaseRoute/:moduleKey',
+        builder: (context, state) {
+          final moduleKey = Uri.decodeComponent(state.pathParameters['moduleKey'] ?? '');
+          final extra = state.extra;
+          final title = extra is Map ? extra['title']?.toString() : null;
+          return DynamicModuleScreen(moduleKey: moduleKey, initialTitle: title);
+        },
+      ),
+      GoRoute(
+        path: webModuleRoute,
+        builder: (context, state) {
+          final extra = state.extra is Map ? state.extra as Map : const {};
+          final title = extra['title']?.toString() ?? 'Module';
+          final url = extra['url']?.toString() ?? '';
+          return WebModuleScreen(title: title, url: url);
+        },
       ),
 
     ],

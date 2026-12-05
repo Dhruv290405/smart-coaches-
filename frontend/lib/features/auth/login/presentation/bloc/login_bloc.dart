@@ -10,6 +10,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:http/http.dart' as http;
 
 import '../../../../../core/network/api_constants.dart';
+import '../../../../../core/config/sdui_service.dart';
 
 @injectable
 class LoginBloc extends Bloc<LoginEvent, LoginState> {
@@ -39,6 +40,7 @@ class LoginBloc extends Bloc<LoginEvent, LoginState> {
 
       await prefs.saveToken(loginData.token);
       await prefs.saveUser(loginData.user);
+      SduiService.instance.refresh(authToken: loginData.token);
 
       // Initialize permissions based on user role
       permissionBloc.add(

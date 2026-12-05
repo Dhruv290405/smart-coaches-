@@ -20,6 +20,9 @@ import 'package:smart_coach_new/features/notifications/presentation/bloc/notific
 import 'package:smart_coach_new/features/notifications/presentation/bloc/notification_event.dart';
 import 'package:smart_coach_new/features/notifications/presentation/bloc/notification_state.dart';
 import 'package:smart_coach_new/routes/app_router.dart';
+import 'package:smart_coach_new/core/config/sdui_icon_registry.dart';
+import 'package:smart_coach_new/core/config/sdui_schema.dart';
+import 'package:smart_coach_new/core/config/sdui_service.dart';
 import 'package:smart_coach_new/core/widgets/notification_permission_dialog.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -39,6 +42,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
     _dashboardBloc = context.read<DashboardBloc>();
     _dashboardBloc.add(LoadDashboardData());
+    SduiService.instance.refresh(authToken: GetIt.I<Prefs>().token);
     _initializePermissions();
     context.read<NotificationBloc>().add(const LoadNotifications());
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -175,6 +179,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: RefreshIndicator(
           onRefresh: () async {
             _dashboardBloc.add(LoadDashboardData());
+            await SduiService.instance.refresh(authToken: GetIt.I<Prefs>().token);
           },
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -232,16 +237,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            CountsDataView(
-                              totalTrains: state.totalTrains,
-                              smartCoaches: state.smartCoaches,
-                              activeDevices: state.activeDevices,
-                              activeSensors: state.activeSensors,
-                              criticalAlerts: state.criticalAlerts,
-                              warnings: state.warnings,
-                              moderate: state.moderate,
-                              normalState: state.normalState,
-                              acpDeployed: state.acpDeployed,
+                            ValueListenableBuilder<SduiConfig>(
+                              valueListenable: SduiService.instance.config,
+                              builder: (context, sdui, _) {
+                                final currentUser = GetIt.I<Prefs>().getUser();
+                                final visibleCards = sdui.dashboardCards
+                                    .where((c) => SduiConfig.matchesScope(
+                                          divisions: c.divisions,
+                                          roles: c.roles,
+                                          userDivision: currentUser?.divisionName,
+                                          userRoleId: currentUser?.roleId,
+                                        ))
+                                    .toList();
+                                final visibleBanners = sdui.dashboardBanners
+                                    .where((b) => SduiConfig.matchesScope(
+                                          divisions: b.divisions,
+                                          roles: b.roles,
+                                          userDivision: currentUser?.divisionName,
+                                          userRoleId: currentUser?.roleId,
+                                        ))
+                                    .toList();
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ...visibleBanners.map((b) => _buildRemoteBanner(context, b)),
+                                    CountsDataView(
+                                      totalTrains: state.totalTrains,
+                                      smartCoaches: state.smartCoaches,
+                                      activeDevices: state.activeDevices,
+                                      activeSensors: state.activeSensors,
+                                      criticalAlerts: state.criticalAlerts,
+                                      warnings: state.warnings,
+                                      moderate: state.moderate,
+                                      normalState: state.normalState,
+                                      acpDeployed: state.acpDeployed,
+                                      remoteCards: visibleCards,
+                                      extraCounts: sdui.extraCounts,
+                                      onCardTap: (card) => _handleRemoteCardTap(context, card),
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
                             SizedBox(height: 3.h),
                             Row(
@@ -336,6 +372,62 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
       ),
     ),
+    );
+  }
+
+  void _handleRemoteCardTap(BuildContext context, SduiDashboardCard card) {
+    if (card.dynamicModuleKey != null && card.dynamicModuleKey!.isNotEmpty) {
+      context.push('${AppRouter.dynamicModuleBaseRoute}/${Uri.encodeComponent(card.dynamicModuleKey!)}', extra: {'title': card.title});
+      return;
+    }
+    if (card.webUrl != null && card.webUrl!.isNotEmpty) {
+      context.push(AppRouter.webModuleRoute, extra: {'title': card.title, 'url': card.webUrl});
+      return;
+    }
+    if (card.route != null && card.route!.isNotEmpty) {
+      context.push(card.route!);
+    }
+  }
+
+  Widget _buildRemoteBanner(BuildContext context, SduiBanner banner) {
+    final color = SduiIconRegistry.colorFromHex(banner.colorHex);
+    return GestureDetector(
+      onTap: () {
+        if (banner.dynamicModuleKey != null && banner.dynamicModuleKey!.isNotEmpty) {
+          context.push('${AppRouter.dynamicModuleBaseRoute}/${Uri.encodeComponent(banner.dynamicModuleKey!)}', extra: {'title': banner.title});
+        } else if (banner.webUrl != null && banner.webUrl!.isNotEmpty) {
+          context.push(AppRouter.webModuleRoute, extra: {'title': banner.title, 'url': banner.webUrl});
+        } else if (banner.route != null && banner.route!.isNotEmpty) {
+          context.push(banner.route!);
+        }
+      },
+      child: Container(
+        width: double.infinity,
+        margin: EdgeInsets.only(bottom: 1.5.h),
+        padding: EdgeInsets.all(3.w),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(2.5.w),
+          border: Border(left: BorderSide(color: color, width: 4)),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8)],
+        ),
+        child: Row(
+          children: [
+            Icon(SduiIconRegistry.iconFor(banner.icon), color: color, size: 18.sp),
+            SizedBox(width: 3.w),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(banner.title, style: TextStyle(fontSize: 11.5.sp, fontWeight: FontWeight.w700, color: color)),
+                  if (banner.subtitle.isNotEmpty)
+                    Text(banner.subtitle, style: TextStyle(fontSize: 10.sp, color: Colors.grey.shade700)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
