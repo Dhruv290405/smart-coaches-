@@ -136,13 +136,24 @@ async function countRows(client, table, applyFilters) {
   return count || 0;
 }
 
-async function fetchRows(client, table, columns, applyFilters, orderColumn, limit) {
+const MAX_WEEKLY_ROWS = parseInt(process.env.WEEKLY_REPORT_MAX_ROWS || '50000', 10) || 50000;
+
+async function fetchRows(client, table, columns, applyFilters, orderColumn, limit = MAX_WEEKLY_ROWS) {
   if (!client) throw new Error('data source is not configured');
-  let query = client.from(table).select(columns);
-  query = applyFilters(query);
-  const { data, error } = await query.order(orderColumn, { ascending: false }).limit(limit);
-  if (error) throw error;
-  return data || [];
+  const cap = Math.max(1, Number(limit) || MAX_WEEKLY_ROWS);
+  const pageSize = 1000;
+  const all = [];
+  for (let from = 0; from < cap; from += pageSize) {
+    const to = Math.min(from + pageSize - 1, cap - 1);
+    let query = client.from(table).select(columns);
+    query = applyFilters(query);
+    const { data, error } = await query.order(orderColumn, { ascending: false }).range(from, to);
+    if (error) throw error;
+    const batch = data || [];
+    all.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return all;
 }
 
 async function safeCount(client, table, applyFilters) {
@@ -285,39 +296,59 @@ async function buildBrakeBinding(ctx) {
       .gte('timestamp', ctx.period.startIso)
       .lt('timestamp', ctx.period.endIso);
 
-  const [readings, faults, faultRows] = await Promise.all([
+  const [readings, eventsCount, faults] = await Promise.all([
     safeCount(supabaseOld, 'bpc_pressure', apply),
+    safeCount(supabaseOld, 'event_publish', apply),
     safeCount(supabaseOld, 'brake_fault_event', apply),
-    safeRows(
-      supabaseOld,
-      'brake_fault_event',
-      'timestamp,coach_no,device_id,fault_name,fault_duration',
-      apply,
-      'timestamp',
-      5000
-    ),
   ]);
 
+  const effectiveTotal = readings.value > 0 ? readings.value : eventsCount.value;
+
+  if (ctx.countsOnly) {
+    return makeResult('brake_binding', { total: effectiveTotal, alerts: faults.value });
+  }
+
+  const [bpcRows, eventRows, faultRows] = await Promise.all([
+    readings.value > 0 ? safeRows(supabaseOld, 'bpc_pressure', 'timestamp,coach_no,device_id,bp,fp,cr,bc,brake_status,brake_fault,brake_duration', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
+    readings.value === 0 && eventsCount.value > 0 ? safeRows(supabaseOld, 'event_publish', 'timestamp,coach_no,device_id,event_status,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
+    safeRows(supabaseOld, 'brake_fault_event', 'timestamp,coach_no,device_id,fault_name,fault_duration,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS),
+  ]);
+
+  const combinedRows = [];
+  bpcRows.value.forEach((row) => {
+    combinedRows.push({
+      ts: new Date(row.timestamp).getTime() || 0,
+      cells: [formatIST(row.timestamp), 'Reading', row.coach_no || '', row.device_id || '', row.brake_fault || row.brake_status || 'Normal', row.bp ?? '', row.fp ?? '', row.cr ?? '', row.bc ?? '', row.brake_duration == null ? '' : `${row.brake_duration}s`],
+    });
+  });
+  eventRows.value.forEach((row) => {
+    combinedRows.push({
+      ts: new Date(row.timestamp).getTime() || 0,
+      cells: [formatIST(row.timestamp), 'Event', row.coach_no || '', row.device_id || '', row.event_status || '', '', '', '', '', row.event_message || ''],
+    });
+  });
+  faultRows.value.forEach((row) => {
+    combinedRows.push({
+      ts: new Date(row.timestamp).getTime() || 0,
+      cells: [formatIST(row.timestamp), 'Fault', row.coach_no || '', row.device_id || '', row.fault_name || 'Fault', '', '', '', '', row.fault_duration != null ? `${row.fault_duration}s` : (row.event_message || '')],
+    });
+  });
+  combinedRows.sort((a, b) => b.ts - a.ts);
+
   const notes = [];
-  if (readings.error) notes.push(`Readings: ${readings.error}`);
+  if (readings.error && eventsCount.error) notes.push(`Readings: ${readings.error}`);
   if (faults.error) notes.push(`Faults: ${faults.error}`);
 
   return makeResult('brake_binding', {
-    total: readings.value,
+    total: effectiveTotal,
     alerts: faults.value,
     metrics: [
-      { label: 'Readings', value: formatNumber(readings.value) },
+      { label: 'Readings / Events', value: formatNumber(effectiveTotal) },
       { label: 'Fault events', value: formatNumber(faults.value) },
       { label: 'Coaches monitored', value: formatNumber(ctx.scope.deviceIds.length) },
     ],
-    columns: ['Timestamp', 'Coach', 'Device', 'Fault', 'Duration'],
-    rows: faultRows.value.map((row) => [
-      formatIST(row.timestamp),
-      row.coach_no || '',
-      row.device_id || '',
-      row.fault_name || '',
-      row.fault_duration == null ? '' : `${row.fault_duration}s`,
-    ]),
+    columns: ['Timestamp', 'Type', 'Coach', 'Device', 'Status / Fault', 'BP', 'FP', 'CR', 'BC', 'Duration / Message'],
+    rows: combinedRows.map((r) => r.cells),
     note: notes.join('; '),
   });
 }
@@ -332,13 +363,13 @@ async function buildHotAxleSection1(ctx) {
   const [total, abnormal, sample] = await Promise.all([
     safeCount(supabaseOld, 'hams_data', apply),
     safeCount(supabaseOld, 'hams_data', (query) => apply(query).neq('temp_state', 'Normal')),
-    safeRows(
+    ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
       supabaseOld,
       'hams_data',
       'created_at,device_id,temperature,temp_state,battery_status',
       apply,
       'created_at',
-      5000
+      MAX_WEEKLY_ROWS
     ),
   ]);
 
@@ -375,18 +406,16 @@ async function buildHotAxleSection2(ctx) {
     safeCount(supabaseAdmin, 'hot_axle_logs', apply),
     safeCount(supabaseAdmin, 'hot_axle_logs', (query) => apply(query).eq('alert_status', 'Critical')),
     safeCount(supabaseAdmin, 'hot_axle_logs', (query) => apply(query).eq('alert_status', 'Warning')),
-    safeRows(
+    ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
       supabaseAdmin,
       'hot_axle_logs',
       'timestamp,coach_number,device_id,train_no,alert_status,a11_temp,a12_temp,a21_temp,a22_temp,a31_temp,a32_temp,a41_temp,a42_temp',
       apply,
       'timestamp',
-      5000
+      MAX_WEEKLY_ROWS
     ),
   ]);
 
-  const alertRows = sample.value
-    .filter((row) => row.alert_status && row.alert_status !== 'Good');
   const temperatures = sample.value
     .map(maxAxleTemperature)
     .filter((value) => value != null);
@@ -402,7 +431,7 @@ async function buildHotAxleSection2(ctx) {
       { label: 'Max axle temperature', value: maxTemperature == null ? 'N/A' : `${maxTemperature.toFixed(1)} C` },
     ],
     columns: ['Timestamp', 'Coach', 'Device', 'Train', 'Status', 'Max temp'],
-    rows: alertRows.map((row) => {
+    rows: sample.value.map((row) => {
       const maxTemperature = maxAxleTemperature(row);
       return [
         formatIST(row.timestamp),
@@ -427,13 +456,13 @@ async function buildAcp(ctx) {
   const [total, critical, rows] = await Promise.all([
     safeCount(supabaseAcp, 'railway_acp_data', apply),
     safeCount(supabaseAcp, 'railway_acp_data', (query) => apply(query).gt('count_value', 0)),
-    safeRows(
+    ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
       supabaseAcp,
       'railway_acp_data',
       'created_at,metric_timestamp,loc_name,asset_name,coach_no,count_value,device_id',
-      (query) => apply(query).gt('count_value', 0),
+      apply,
       'created_at',
-      5000
+      MAX_WEEKLY_ROWS
     ),
   ]);
 
@@ -464,44 +493,64 @@ async function buildOdour(ctx) {
       .gte('timestamp', ctx.period.startIso)
       .lt('timestamp', ctx.period.endIso);
 
-  // BODR spec: a reading is CRITICAL when NH3 > 10, CH4 > 15 or H2S > 5 ppm,
-  // or the Combined Odour Index >= 250. The candidate filter selects exactly
-  // those rows; the level is re-checked here.
   const [total, registered, candidates] = await Promise.all([
     safeCount(supabaseAcp, 'bad_odour_data', apply),
     safeCount(supabaseAcp, 'coaches_Bad_Odour', (query) => query.ilike('location', ctx.location)),
     fetchOdourAlertCandidates(apply),
   ]);
 
-  const alertRows = candidates.rows
-    .map((row) => ({ ...row, odour_index: computeOdourIndex(row), ev: evaluateOdourReading(row) }))
+  const criticalCount = candidates.rows
+    .map((row) => ({ ...row, ev: evaluateOdourReading(row) }))
     .filter((row) => row.ev.level === 'Critical')
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    .length;
+
+  if (ctx.countsOnly) {
+    return makeResult('odour', { total: total.value, alerts: criticalCount });
+  }
+
+  const allReadings = await safeRows(
+    supabaseAcp,
+    'bad_odour_data',
+    'timestamp,device_ID,Coach_ID,Coach_no,Train_No,voc_index,voc,h2s_ppm,nh3_ppm,methane_ppm,temperature,humidity',
+    apply,
+    'timestamp',
+    MAX_WEEKLY_ROWS
+  );
+
+  const enriched = allReadings.value.map((row) => ({
+    ...row,
+    odour_index: computeOdourIndex(row),
+    ev: evaluateOdourReading(row),
+  }));
 
   const notes = [];
+  if (allReadings.error) notes.push(`Readings: ${allReadings.error}`);
   if (candidates.error) notes.push(`Alerts: ${candidates.error}`);
-  if (candidates.capped) notes.push(`Alert count limited to the first ${ODOUR_CANDIDATE_CAP} candidate readings.`);
 
   return makeResult('odour', {
     total: total.value,
-    alerts: alertRows.length,
+    alerts: criticalCount,
     metrics: [
       { label: 'Readings', value: formatNumber(total.value) },
-      { label: 'CRITICAL bad odour readings (NH3 > 10 / CH4 > 15 / H2S > 5 ppm or Index >= 250)', value: formatNumber(alertRows.length) },
+      { label: 'CRITICAL bad odour readings (NH3 > 10 / CH4 > 15 / H2S > 5 ppm or Index >= 250)', value: formatNumber(criticalCount) },
       { label: 'Registered coaches', value: formatNumber(registered.value) },
     ],
-    columns: ['Timestamp', 'Device', 'Coach', 'Train', 'Odour Index', 'Index Level', 'Gas Alerts', 'NH3', 'CH4', 'H2S'],
-    rows: alertRows.map((row) => [
+    columns: ['Timestamp', 'Device', 'Coach', 'Train', 'Level', 'Odour Index', 'Index Level', 'Gas Alerts', 'VOC', 'NH3', 'CH4', 'H2S', 'Temp', 'Humidity'],
+    rows: enriched.map((row) => [
       formatIST(row.timestamp),
       row.device_ID || '',
       row.Coach_ID || row.Coach_no || '',
       row.Train_No || '',
+      row.ev.level || 'Normal',
       String(row.odour_index),
       getOdourLevel(row.voc_index ?? row.voc ?? 0).level,
       row.ev.gases.map((g) => g.gas).join(', ') || '-',
+      row.voc_index ?? row.voc ?? '',
       row.nh3_ppm == null ? '' : String(row.nh3_ppm),
       row.methane_ppm == null ? '' : String(row.methane_ppm),
       row.h2s_ppm == null ? '' : String(row.h2s_ppm),
+      row.temperature == null ? '' : String(row.temperature),
+      row.humidity == null ? '' : String(row.humidity),
     ]),
     note: notes.join(' '),
   });
@@ -590,7 +639,7 @@ async function buildLocationReport(location, modules, period, options = {}) {
       const builder = BUILDERS[key];
       if (!builder) return [key, null];
       try {
-        return [key, await withTimeout(builder({ location, period: previousPeriod, scope }), 45000)];
+        return [key, await withTimeout(builder({ location, period: previousPeriod, scope, countsOnly: true }), 45000)];
       } catch (_) {
         return [key, null];
       }
@@ -950,7 +999,7 @@ async function generatePdfBuffer(report) {
           { rowHeight: 16, fontSize: 7, maxRows: 12 }
         );
         if (module.rows.length > 12) {
-          doc.font('Helvetica-Oblique').fontSize(8).fillColor('#6B7280').text(`Showing latest 12 of ${module.rows.length} alert records in PDF. Full details are in the Excel attachment.`);
+          doc.font('Helvetica-Oblique').fontSize(8).fillColor('#6B7280').text(`Showing latest 12 of ${module.rows.length} records in PDF. All readings with timestamps are in the Excel attachment.`);
         }
       } else {
         doc.font('Helvetica-Oblique').fontSize(9).fillColor('#6B7280').text('No matching records for this period.');
