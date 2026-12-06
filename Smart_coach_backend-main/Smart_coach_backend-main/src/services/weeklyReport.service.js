@@ -1098,21 +1098,6 @@ async function generateModuleExcelBuffer(report, module) {
   workbook.creator = 'Smart Coach';
   workbook.created = report.generatedAt;
 
-  const summary = workbook.addWorksheet('Summary');
-  summary.columns = [{ width: 32 }, { width: 40 }];
-  summary.mergeCells('A1:B1');
-  summary.getCell('A1').value = `Smart Coach - ${module.name} Full Data Report`;
-  summary.getCell('A1').font = { size: 15, bold: true, color: { argb: 'FF0F172A' } };
-  summary.addRow([]);
-  summary.addRow(['Location', report.location]);
-  summary.addRow(['Period', report.period.label]);
-  summary.addRow(['Generated', `${formatIST(report.generatedAt)} IST`]);
-  summary.addRow(['DB Total Records', module.total]);
-  summary.addRow(['Exported Rows', module.exportedRows ?? module.rows.length]);
-  summary.addRow(['Integrity Check', module.integrityLabel || 'VERIFIED (100%)']);
-  module.metrics.forEach((metric) => summary.addRow([metric.label, metric.value]));
-  if (module.note) summary.addRow(['Note', module.note]);
-
   const sheet = workbook.addWorksheet('All Readings');
   const cols = module.columns.length ? module.columns : ['Info'];
   sheet.columns = cols.map((column, index) => ({
@@ -1131,6 +1116,21 @@ async function generateModuleExcelBuffer(report, module) {
     module.rows.forEach((row) => sheet.addRow(row));
   }
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  const summary = workbook.addWorksheet('Summary');
+  summary.columns = [{ width: 32 }, { width: 40 }];
+  summary.mergeCells('A1:B1');
+  summary.getCell('A1').value = `Smart Coach - ${module.name} Full Data Report`;
+  summary.getCell('A1').font = { size: 15, bold: true, color: { argb: 'FF0F172A' } };
+  summary.addRow([]);
+  summary.addRow(['Location', report.location]);
+  summary.addRow(['Period', report.period.label]);
+  summary.addRow(['Generated', `${formatIST(report.generatedAt)} IST`]);
+  summary.addRow(['DB Total Records', module.total]);
+  summary.addRow(['Exported Rows', module.exportedRows ?? module.rows.length]);
+  summary.addRow(['Integrity Check', module.integrityLabel || 'VERIFIED (100%)']);
+  module.metrics.forEach((metric) => summary.addRow([metric.label, metric.value]));
+  if (module.note) summary.addRow(['Note', module.note]);
 
   const buffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(buffer);
