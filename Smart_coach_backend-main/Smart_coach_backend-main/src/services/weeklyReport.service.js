@@ -511,7 +511,7 @@ async function buildOdour(ctx) {
   const allReadings = await safeRows(
     supabaseAcp,
     'bad_odour_data',
-    'timestamp,device_ID,Coach_ID,Coach_no,Train_No,voc_index,voc,h2s_ppm,nh3_ppm,methane_ppm,temperature,humidity',
+    'timestamp,device_ID,Coach_ID,Coach_no,Train_No,voc_index,h2s_ppm,nh3_ppm,methane_ppm,temperature,humidity',
     apply,
     'timestamp',
     MAX_WEEKLY_ROWS
@@ -543,9 +543,9 @@ async function buildOdour(ctx) {
       row.Train_No || '',
       row.ev.level || 'Normal',
       String(row.odour_index),
-      getOdourLevel(row.voc_index ?? row.voc ?? 0).level,
+      getOdourLevel(row.voc_index ?? 0).level,
       row.ev.gases.map((g) => g.gas).join(', ') || '-',
-      row.voc_index ?? row.voc ?? '',
+      row.voc_index ?? '',
       row.nh3_ppm == null ? '' : String(row.nh3_ppm),
       row.methane_ppm == null ? '' : String(row.methane_ppm),
       row.h2s_ppm == null ? '' : String(row.h2s_ppm),
