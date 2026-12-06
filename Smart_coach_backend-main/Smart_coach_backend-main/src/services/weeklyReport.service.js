@@ -136,15 +136,15 @@ async function countRows(client, table, applyFilters) {
   return count || 0;
 }
 
-const MAX_WEEKLY_ROWS = parseInt(process.env.WEEKLY_REPORT_MAX_ROWS || '50000', 10) || 50000;
+const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : Infinity;
 
 async function fetchRows(client, table, columns, applyFilters, orderColumn, limit = MAX_WEEKLY_ROWS) {
   if (!client) throw new Error('data source is not configured');
-  const cap = Math.max(1, Number(limit) || MAX_WEEKLY_ROWS);
+  const cap = (limit == null || !Number.isFinite(Number(limit))) ? Infinity : Math.max(1, Number(limit));
   const pageSize = 1000;
   const all = [];
   for (let from = 0; from < cap; from += pageSize) {
-    const to = Math.min(from + pageSize - 1, cap - 1);
+    const to = Number.isFinite(cap) ? Math.min(from + pageSize - 1, cap - 1) : (from + pageSize - 1);
     let query = client.from(table).select(columns);
     query = applyFilters(query);
     const { data, error } = await query.order(orderColumn, { ascending: false }).range(from, to);
@@ -654,7 +654,7 @@ async function buildLocationReport(location, modules, period, options = {}) {
     if (!builder) continue;
     let result;
     try {
-      result = await withTimeout(builder({ location, period, scope }), 45000);
+      result = await withTimeout(builder({ location, period, scope }), 180000);
     } catch (error) {
       result = errorResult(key, error);
     }
@@ -669,6 +669,9 @@ async function buildLocationReport(location, modules, period, options = {}) {
         alertChangePercent: percentChange(result.alerts, previous.alerts),
       };
     }
+    result.exportedRows = Array.isArray(result.rows) ? result.rows.length : 0;
+    result.verifiedComplete = result.total === 0 ? result.exportedRows === 0 : result.exportedRows >= result.total;
+    result.integrityLabel = result.verifiedComplete ? 'VERIFIED (100%)' : `MISMATCH (${result.exportedRows}/${result.total})`;
     if (!result.note && result.total === 0 && result.alerts === 0) {
       result.note = 'No data in this period.';
     }
@@ -724,13 +727,16 @@ function buildEmailHtml(report) {
       const change = module.comparison
         ? `<span style="color:${changeColor(module.alerts, module.comparison.alerts)};font-weight:bold;">${formatChange(module.alerts, module.comparison.alerts)}</span>`
         : '&mdash;';
+      const integrityColor = module.verifiedComplete ? '#047857' : '#b91c1c';
       return `
       <tr>
         <td style="padding:8px;border-bottom:1px solid #e5e7eb;">${escapeHtml(module.name)}</td>
         <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">${formatNumber(module.total)}</td>
+        <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">${formatNumber(module.exportedRows ?? module.rows.length)}</td>
         <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">${formatNumber(module.alerts)}</td>
         <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">${previous}</td>
         <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;">${change}</td>
+        <td style="padding:8px;border-bottom:1px solid #e5e7eb;text-align:right;color:${integrityColor};font-weight:bold;">${escapeHtml(module.integrityLabel || 'VERIFIED')}</td>
       </tr>`;
     })
     .join('');
@@ -954,15 +960,17 @@ async function generatePdfBuffer(report) {
     doc.text(`Generated: ${formatIST(report.generatedAt)} IST`, { align: 'center' });
     doc.moveDown(1);
 
-    const summaryWidths = [190, 90, 80, 80, Math.max(70, pageWidth - 440)];
+    const summaryWidths = [165, 85, 85, 70, 75, 110, Math.max(90, pageWidth - 590)];
     drawPdfTable(
       doc,
-      ['Module', 'Records', 'Alerts', 'Prev alerts', 'Change'],
+      ['Module', 'DB Records', 'Exported', 'Alerts', 'Prev Alerts', 'Integrity', 'Notes / Change'],
       report.modules.map((module) => [
         module.name,
         formatNumber(module.total),
+        formatNumber(module.exportedRows ?? module.rows.length),
         formatNumber(module.alerts),
         module.comparison ? formatNumber(module.comparison.alerts) : '-',
+        module.integrityLabel || 'VERIFIED (100%)',
         module.comparison
           ? `${formatChange(module.alerts, module.comparison.alerts)}${module.note ? ` (${module.note})` : ''}`
           : (module.note || '-'),
@@ -972,38 +980,20 @@ async function generatePdfBuffer(report) {
     );
 
     for (const module of report.modules) {
-      if (doc.y > doc.page.height - doc.page.margins.bottom - 150) doc.addPage();
-      doc.moveDown(1);
+      if (doc.y > doc.page.height - doc.page.margins.bottom - 110) doc.addPage();
+      doc.moveDown(0.9);
       doc.font('Helvetica-Bold').fontSize(13).fillColor('#1E3A8A').text(module.name);
-      doc.moveDown(0.25);
+      doc.moveDown(0.2);
       doc.font('Helvetica').fontSize(9).fillColor('#374151');
       module.metrics.forEach((metric) => {
         doc.text(`${metric.label}: ${metric.value}`);
       });
+      doc.text(`Exported rows in Excel: ${formatNumber(module.exportedRows ?? module.rows.length)} / ${formatNumber(module.total)} (${module.integrityLabel || 'VERIFIED (100%)'})`);
       if (module.comparison) {
         doc.text(`Previous week: ${formatNumber(module.comparison.total)} records, ${formatNumber(module.comparison.alerts)} alerts`);
         doc.text(`Change: ${formatChange(module.total, module.comparison.total)} records, ${formatChange(module.alerts, module.comparison.alerts)} alerts`);
       }
       if (module.note) doc.text(`Note: ${module.note}`);
-      doc.moveDown(0.35);
-
-      if (module.columns.length && module.rows.length) {
-        const visibleColumns = module.columns.slice(0, 6);
-        const visibleRows = module.rows.map((row) => row.slice(0, 6));
-        const width = Math.floor(pageWidth / visibleColumns.length);
-        drawPdfTable(
-          doc,
-          visibleColumns,
-          visibleRows,
-          visibleColumns.map(() => width),
-          { rowHeight: 16, fontSize: 7, maxRows: 12 }
-        );
-        if (module.rows.length > 12) {
-          doc.font('Helvetica-Oblique').fontSize(8).fillColor('#6B7280').text(`Showing latest 12 of ${module.rows.length} records in PDF. All readings with timestamps are in the Excel attachment.`);
-        }
-      } else {
-        doc.font('Helvetica-Oblique').fontSize(9).fillColor('#6B7280').text('No matching records for this period.');
-      }
     }
 
     const range = doc.bufferedPageRange();
@@ -1103,30 +1093,68 @@ async function generateSingleModulePdfBuffer(report, module) {
   });
 }
 
+async function generateModuleExcelBuffer(report, module) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Smart Coach';
+  workbook.created = report.generatedAt;
+
+  const summary = workbook.addWorksheet('Summary');
+  summary.columns = [{ width: 32 }, { width: 40 }];
+  summary.mergeCells('A1:B1');
+  summary.getCell('A1').value = `Smart Coach - ${module.name} Full Data Report`;
+  summary.getCell('A1').font = { size: 15, bold: true, color: { argb: 'FF0F172A' } };
+  summary.addRow([]);
+  summary.addRow(['Location', report.location]);
+  summary.addRow(['Period', report.period.label]);
+  summary.addRow(['Generated', `${formatIST(report.generatedAt)} IST`]);
+  summary.addRow(['DB Total Records', module.total]);
+  summary.addRow(['Exported Rows', module.exportedRows ?? module.rows.length]);
+  summary.addRow(['Integrity Check', module.integrityLabel || 'VERIFIED (100%)']);
+  module.metrics.forEach((metric) => summary.addRow([metric.label, metric.value]));
+  if (module.note) summary.addRow(['Note', module.note]);
+
+  const sheet = workbook.addWorksheet('All Readings');
+  const cols = module.columns.length ? module.columns : ['Info'];
+  sheet.columns = cols.map((column, index) => ({
+    width: Math.max(14, Math.min(42, String(column).length + 8 + (index === 0 ? 6 : 0))),
+  }));
+  const headerRow = sheet.addRow(cols);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  headerRow.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+    cell.alignment = { vertical: 'middle', wrapText: true };
+  });
+
+  if (!module.rows.length) {
+    sheet.addRow(['No matching records in this period']);
+  } else {
+    module.rows.forEach((row) => sheet.addRow(row));
+  }
+  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buffer);
+}
+
 async function buildAttachments(report) {
   const stamp = safeFileName(report.period.fileStamp || 'week');
   const location = safeFileName(report.location);
 
-  const [excel, combinedPdf] = await Promise.all([
-    generateExcelBuffer(report),
-    generatePdfBuffer(report),
-  ]);
-
+  const summaryPdf = await generatePdfBuffer(report);
   const attachments = [
-    { name: `Weekly_Report_${location}_${stamp}_Combined.xlsx`, content: excel },
-    { name: `Weekly_Report_${location}_${stamp}_Combined.pdf`, content: combinedPdf },
+    { name: `Weekly_Report_${location}_${stamp}_Summary.pdf`, content: summaryPdf },
   ];
 
   for (const module of report.modules) {
     try {
-      const singlePdf = await generateSingleModulePdfBuffer(report, module);
+      const moduleExcel = await generateModuleExcelBuffer(report, module);
       const moduleTag = safeFileName(module.name.replace(/[^a-zA-Z0-9]/g, '_'));
       attachments.push({
-        name: `Report_${moduleTag}_${location}_${stamp}.pdf`,
-        content: singlePdf,
+        name: `Full_Data_${moduleTag}_${location}_${stamp}.xlsx`,
+        content: moduleExcel,
       });
     } catch (err) {
-      console.warn(`[WEEKLY REPORT] Could not generate separate PDF for ${module.name}:`, err.message);
+      console.warn(`[WEEKLY REPORT] Could not generate Excel for ${module.name}:`, err.message);
     }
   }
 
