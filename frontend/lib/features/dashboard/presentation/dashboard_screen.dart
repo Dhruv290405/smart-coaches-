@@ -23,6 +23,7 @@ import 'package:smart_coach_new/routes/app_router.dart';
 import 'package:smart_coach_new/core/config/sdui_icon_registry.dart';
 import 'package:smart_coach_new/core/config/sdui_schema.dart';
 import 'package:smart_coach_new/core/config/sdui_service.dart';
+import 'package:smart_coach_new/core/services/app_update_service.dart';
 import 'package:smart_coach_new/core/widgets/notification_permission_dialog.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -47,6 +48,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     context.read<NotificationBloc>().add(const LoadNotifications());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationPermissionDialog.showIfNeeded(context);
+      AppUpdateService.checkAndPrompt(context);
     });
   }
 
