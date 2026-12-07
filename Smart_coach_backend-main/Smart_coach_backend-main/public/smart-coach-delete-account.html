@@ -1,0 +1,53 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Account Deletion Request - Smart Coach</title>
+  <style>
+    :root { --navy: #0f2a5c; --text: #1f2937; --muted: #4b5563; --bg: #f8fafc; --border: #e5e7eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .container { max-width: 720px; margin: 36px auto; background: #fff; padding: 36px 28px; border-radius: 12px; border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(15, 42, 92, 0.05); }
+    h1 { color: var(--navy); margin-top: 0; font-size: 1.75rem; }
+    h2 { color: var(--navy); margin-top: 24px; font-size: 1.15rem; }
+    p, li { color: var(--muted); font-size: 0.98rem; }
+    .box { background: #eff6ff; border-left: 4px solid #2563eb; padding: 14px 16px; border-radius: 6px; margin: 20px 0; }
+    .btn { display: inline-block; margin-top: 10px; background: var(--navy); color: #fff; text-decoration: none; padding: 11px 18px; border-radius: 8px; font-weight: 600; }
+    a { color: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Account &amp; Data Deletion &mdash; Smart Coach</h1>
+    <p>
+      This page explains how registered users of the <strong>Smart Coach</strong> mobile application
+      (<code>com.mirthatech.smartcoach</code>) can request deletion of their account and associated personal data.
+    </p>
+
+    <h2>How to Request Account Deletion</h2>
+    <ol>
+      <li>Send an email from your registered email address to <a href="mailto:support@vaspsystemic.com?subject=Smart%20Coach%20Account%20Deletion%20Request">support@vaspsystemic.com</a> with the subject <strong>&ldquo;Smart Coach Account Deletion Request&rdquo;</strong>.</li>
+      <li>Include your registered <strong>Full Name</strong>, <strong>Email Address</strong>, and <strong>Mobile Number</strong> so we can verify account ownership.</li>
+      <li>Our team will process verified requests within <strong>7 working days</strong> and send a confirmation email once completed.</li>
+    </ol>
+
+    <a class="btn" href="mailto:support@vaspsystemic.com?subject=Smart%20Coach%20Account%20Deletion%20Request&body=Please%20delete%20my%20Smart%20Coach%20account.%0A%0ARegistered%20Name%3A%20%0ARegistered%20Email%3A%20%0ARegistered%20Mobile%3A%20">
+      Send Deletion Request Email
+    </a>
+
+    <div class="box">
+      <strong>What data is deleted vs. retained:</strong>
+      <ul>
+        <li><strong>Deleted / Anonymized:</strong> Personal profile details (name, email, phone number, uploaded ID documents/photos, and FCM push tokens).</li>
+        <li><strong>Retained (if applicable):</strong> Non-personal railway sensor telemetry logs, coach maintenance events, and anonymized audit trails that do not identify you personally.</li>
+      </ul>
+    </div>
+
+    <p>
+      For more details, review our <a href="https://api.vaspsystemic.com/smart-coach-privacy-policy.html">Privacy Policy</a>.
+    </p>
+  </main>
+</body>
+</html>
+

@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const path = require('path');
 const cors = require('cors');
 const morgan = require('morgan');
 const supabaseAdmin = require('./src/config/supabaseAdmin');
@@ -81,6 +82,14 @@ app.use('/smart_coach_api/api/service-requests', require('./src/routes/serviceRe
 app.use('/smart_coach_api/api/hardware-issues', require('./src/routes/hardwareIssue.routes'));
 app.use('/smart_coach_api/api/reports', require('./src/routes/reports.routes'));
 app.use('/smart_coach_api/api', require('./src/routes/uiConfig.routes'));
+
+app.get('/smart-coach-privacy-policy.html', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'smart-coach-privacy-policy.html'));
+});
+
+app.get('/smart-coach-delete-account.html', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'smart-coach-delete-account.html'));
+});
 
 app.get('/smart_coach_api/api', (req, res) => {
   res.json({
