@@ -2,15 +2,7 @@ const Pneumatic = require('../models/pneumatic.model');
 const supabase = require('../config/supabaseOld');
 const supabaseAdmin = require('../config/supabaseAdmin');
 const { dualInsert } = require('../config/dualWrite');
-const { saveInAppNotificationForAllUsers, UNREGISTERED_LOCATION } = require('../utils/notificationService');
-const { _notifiedFaults, formatIST } = require('../services/brakeFaultWatcher');
 const { generatePneumaticHistoryPdf, generatePneumaticFaultsPdf, mapDeviceId } = require('../utils/pneumaticPdfGenerator');
-
-// Tracks last CR-overcharge state per device to only notify on a green->red change.
-const _crOverchargeState = {};
-// Consecutive fault logs counter to require 3-4 consecutive readings before triggering SMS
-const _faultPersistenceCounter = {};
-const _crOverchargeCounter = {};
 const rbac = require('../utils/rbac');
 const OLD_BACKEND = 'https://smart-coach-api-production.up.railway.app';
 
@@ -351,118 +343,9 @@ exports.getBreakBindingData = async (req, res) => {
             }
         }
 
-        const deviceKey = String(activeDeviceId || finalCoachInfo.coach_no);
-
-        if (faultData.data && faultData.data.length > 0) {
-            const latestFault = faultData.data[0]; 
-            const faultTime = new Date(latestFault.timestamp);
-            const timeDifferenceInSeconds = (now - faultTime) / 1000;
-
-            if (timeDifferenceInSeconds <= 120) {
-                const faultName = latestFault.fault_name || 'Brake Binding';
-                const fnUpper = faultName.toUpperCase();
-
-                // Stateful deduplication: Send notification ONCE per defect per device until a new defect arises
-                const last = _notifiedFaults.get(deviceKey);
-                const isSameFault = last && last.fault_name === faultName;
-                const timeSinceLastNotification = Date.now() - (last ? last.notifiedAt : 0);
-
-                if (!isSameFault || timeSinceLastNotification >= (2 * 60 * 60 * 1000)) {
-                    _faultPersistenceCounter[deviceKey] = (_faultPersistenceCounter[deviceKey] || 0) + 1;
-                    const hasSufficientLogs = _faultPersistenceCounter[deviceKey] >= 3;
-
-                    const isSevereOrEmergency = fnUpper.includes('SEVERE')
-                        || fnUpper.includes('OVERCHARG')
-                        || fnUpper.includes('EMERGENCY');
-
-                    const shouldSms = isSevereOrEmergency && hasSufficientLogs;
-
-                    const istTime = formatIST(new Date());
-                    const coachNo = (finalCoachInfo.technical_id && /^\d+$/.test(String(finalCoachInfo.technical_id)))
-                        ? String(finalCoachInfo.technical_id)
-                        : (finalCoachInfo.coach_no !== 'LWSCZ - AC' && finalCoachInfo.coach_no ? finalCoachInfo.coach_no : (activeDeviceId === 'Raspberry4_7' ? '226965' : (finalCoachInfo.coach_no || 'Unknown')));
-                    const trainNo = finalCoachInfo.Train_no || (activeDeviceId === 'Raspberry4_7' ? '1207069' : 'Unknown');
-
-                    const title = `Alert: ${faultName} in Train ${trainNo}, Coach_Unique Id ${coachNo}`;
-                    const body = `Fault: ${faultName} detected on Coach ${coachNo} (Train ${trainNo}) at ${istTime}.`;
-
-                    // Never assume a division: unregistered devices go to
-                    // UNREGISTERED_LOCATION (tester / administrators only).
-                    const location = finalCoachInfo.Location
-                        || finalCoachInfo.location
-                        || finalCoachInfo.division
-                        || finalCoachInfo.division_name
-                        || UNREGISTERED_LOCATION;
-
-                    saveInAppNotificationForAllUsers(title, body, 'BRAKE_BINDING', {
-                        module: 'brake_binding',
-                        location,
-                        coach_no: coachNo,
-                        train_no: trainNo,
-                        fault_name: faultName,
-                        is_diagnostic_flag: true,
-                        severity: isSevereOrEmergency ? 'critical' : 'warning',
-                        send_sms: shouldSms,
-                    });
-
-                    _notifiedFaults.set(deviceKey, {
-                        fault_name: faultName,
-                        timestamp: latestFault.timestamp,
-                        notifiedAt: Date.now()
-                    });
-                }
-            } else {
-                _faultPersistenceCounter[deviceKey] = 0;
-            }
-        } else {
-            _faultPersistenceCounter[deviceKey] = 0;
-        }
-
-        if (newAlerts.cr_overcharge === 'red') {
-            const crKey = String(activeDeviceId || finalCoachInfo.coach_no);
-            const last = _notifiedFaults.get(`${crKey}_CR`);
-            const timeSinceLastNotification = Date.now() - (last ? last.notifiedAt : 0);
-
-            _crOverchargeCounter[crKey] = (_crOverchargeCounter[crKey] || 0) + 1;
-            const hasCrLogs = _crOverchargeCounter[crKey] >= 3;
-
-            // 2-hour cooldown between duplicate CR overcharge notifications
-            if (!last || timeSinceLastNotification >= (2 * 60 * 60 * 1000)) {
-                const istTime = formatIST(new Date());
-                const coachNo = (finalCoachInfo.technical_id && /^\d+$/.test(String(finalCoachInfo.technical_id)))
-                    ? String(finalCoachInfo.technical_id)
-                    : (finalCoachInfo.coach_no !== 'LWSCZ - AC' && finalCoachInfo.coach_no ? finalCoachInfo.coach_no : (activeDeviceId === 'Raspberry4_7' ? '226965' : (finalCoachInfo.coach_no || 'Unknown')));
-                const trainNo = finalCoachInfo.Train_no || (activeDeviceId === 'Raspberry4_7' ? '1207069' : 'Unknown');
-
-                const crTitle = `Alert: CR Overcharging in Train ${trainNo}, Coach_Unique Id ${coachNo}`;
-                const crBody = `Fault: CR Overcharging detected on Coach ${coachNo} (Train ${trainNo}) at ${istTime}.`;
-                const location = finalCoachInfo.Location
-                    || finalCoachInfo.location
-                    || finalCoachInfo.division
-                    || finalCoachInfo.division_name
-                    || UNREGISTERED_LOCATION;
-
-                saveInAppNotificationForAllUsers(crTitle, crBody, 'CR_OVERCHARGE', {
-                    module: 'brake_binding',
-                    location,
-                    coach_no: coachNo,
-                    train_no: trainNo,
-                    fault_name: 'CR Overcharging',
-                    is_diagnostic_flag: true,
-                    severity: 'critical',
-                    send_sms: hasCrLogs,
-                });
-
-                _notifiedFaults.set(`${crKey}_CR`, {
-                    fault_name: 'CR Overcharging',
-                    notifiedAt: Date.now()
-                });
-            }
-        } else {
-            const crKey = String(activeDeviceId || finalCoachInfo.coach_no);
-            _notifiedFaults.delete(`${crKey}_CR`);
-            _crOverchargeCounter[crKey] = 0;
-        }
+        // Notifications/SMS for brake faults and CR overcharge are dispatched exclusively by
+        // brakeFaultWatcher.js's 24/7 background poller, so they fire regardless of whether
+        // this endpoint is ever called, and aren't duplicated by a second dispatch here.
 
         res.status(200).json({
             success: true,
