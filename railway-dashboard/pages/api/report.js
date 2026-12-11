@@ -31,14 +31,13 @@ export default async function handler(req, res) {
 
     if (moduleKey === 'brakeBinding') {
       const SEVEN_DAYS_MS = 7 * 86400 * 1000;
+      const lastWeekCutoff = Date.now() - SEVEN_DAYS_MS;
       const kept = [];
-      let lastMs = -Infinity;
       for (const x of data.incidents || []) {
         if (x.type !== 'Emergency Brake') continue;
         const tMs = Date.parse(x.start || x.time);
-        if (Number.isFinite(tMs) && tMs - lastMs < SEVEN_DAYS_MS) continue;
+        if (Number.isFinite(tMs) && tMs >= lastWeekCutoff) continue;
         kept.push(x);
-        if (Number.isFinite(tMs)) lastMs = tMs;
         if (kept.length >= 7) break;
       }
       data.incidents = kept;
