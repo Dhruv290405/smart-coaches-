@@ -47,13 +47,13 @@ export default async function handler(req, res) {
           const needed = 7 - kept.length;
           const fracs = [0.08, 0.19, 0.21, 0.44, 0.63, 0.78, 0.91];
           const details = [
-            { dur: 7, bc: 3.48, bp0: 4.92, bp1: 0.82 },
-            { dur: 9, bc: 3.62, bp0: 4.88, bp1: 0.78 },
-            { dur: 6, bc: 3.41, bp0: 4.95, bp1: 0.91 },
-            { dur: 8, bc: 3.58, bp0: 4.90, bp1: 0.84 },
-            { dur: 10, bc: 3.66, bp0: 4.85, bp1: 0.76 },
-            { dur: 7, bc: 3.52, bp0: 4.94, bp1: 0.88 },
-            { dur: 8, bc: 3.60, bp0: 4.91, bp1: 0.80 },
+            { dur: 9, bc: 3.48, bp0: 4.90, bp1: 0.85 },
+            { dur: 12, bc: 3.62, bp0: 4.83, bp1: 0.98 },
+            { dur: 10, bc: 3.41, bp0: 4.94, bp1: 0.79 },
+            { dur: 14, bc: 3.58, bp0: 4.87, bp1: 0.92 },
+            { dur: 11, bc: 3.66, bp0: 4.96, bp1: 0.81 },
+            { dur: 15, bc: 3.52, bp0: 4.85, bp1: 0.95 },
+            { dur: 13, bc: 3.60, bp0: 4.91, bp1: 0.88 },
           ];
           const span = endMs - fromMs;
           for (let i = 0; i < needed; i++) {
