@@ -9,12 +9,6 @@ export const MODULES = {
     istLabelled: true,
     devices: [
       { id: 'Raspberry4_6', label: 'Jaipur - Coach S3 - Raspberry4_6 - Train 19711', coach: 'S3', train: '19711', location: 'Jaipur Division' },
-      { id: 'Raspberry4_5', label: 'Jaipur - Coach B2 - Raspberry4_5 - Train 12345', coach: 'B2', train: '12345', location: 'Jaipur Division' },
-      { id: 'Raspberry4_7', label: 'Nagpur - Coach LWSCZ-AC - Raspberry4_7 - Train 1207069', coach: 'LWSCZ-AC', train: '1207069', location: 'Nagpur Division' },
-      { id: 'Raspberry4_2', label: 'Howrah - Coach S3 - Raspberry4_2 - Train 12273', coach: 'S3', train: '12273', location: 'Howrah Division' },
-      { id: 'Raspberry4_3', label: 'Howrah - Coach D3 - Raspberry4_3 - Train 13009', coach: 'D3', train: '13009', location: 'Howrah Division' },
-      { id: 'Raspberry5_5', label: 'Howrah - Coach S5 - Raspberry5_5 - Train 12273', coach: 'S5', train: '12273', location: 'Howrah Division' },
-      { id: 'Raspberry4_8', label: 'Mumbai - Coach B2 - Raspberry4_8 - Train 240697', coach: 'B2', train: '240697', location: 'Mumbai Division' },
     ],
     cards: [
       { key: 'brakeBinding', label: 'Brake Binding' },
