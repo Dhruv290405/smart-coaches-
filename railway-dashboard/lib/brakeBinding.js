@@ -92,7 +92,7 @@ export function findIncidents(R) {
     }
   }
 
-  // Delayed BC Read: 30 s after the BP drop first reaches 0.6 bar, BC < 50% of min(3.0, 2.92 x drop).
+  // DV BC Defect: 30 s after the BP drop first reaches 0.6 bar, BC < 50% of min(3.0, 2.92 x drop).
   // The released baseline needs >= 3 released readings from the same continuous run
   // (no gap > 60 s): BP charging up after the device was off is not a brake application.
   const apps = [];
@@ -122,7 +122,7 @@ export function findIncidents(R) {
     const dBP = a.bpBase - later.sbp;
     if (dBP < 0.6) continue;
     const expected = Math.min(3.0, 2.92 * dBP);
-    if (later.sbc < 0.5 * expected) add('Delayed BC Read', li, li, { bc_max: later.sbc, detail: `BP drop ${dBP.toFixed(2)} bar, BC ${later.sbc} (expected ~${expected.toFixed(2)})` });
+    if (later.sbc < 0.5 * expected) add('DV BC Defect', li, li, { bc_max: later.sbc, detail: `BP drop ${dBP.toFixed(2)} bar, BC ${later.sbc} (expected ~${expected.toFixed(2)})` });
   }
 
   // CR Overcharge: CR > 6.5 bar, one continuous run (gap <= 60 s) is one alert
@@ -251,7 +251,7 @@ export function summarize(days, incidents, extra = {}) {
       brakeBinding: count('Brake Binding'),
       severeBinding: count('Severe Binding'),
       crOvercharge: count('CR Overcharge'),
-      dvBcDefect: count('Delayed BC Read'),
+      dvBcDefect: count('DV BC Defect'),
       emergencyBrake: count('Emergency Brake'),
     },
     stats: { bp: statsFromHist(hist.bp), bc: statsFromHist(hist.bc), fp: statsFromHist(hist.fp), cr: statsFromHist(hist.cr) },

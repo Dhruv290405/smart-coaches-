@@ -7,19 +7,11 @@ import { supabaseOld } from './supabaseClients';
 export const BUCKET = 'dashboard-cache';
 const objectPath = (deviceId) => `brake/${deviceId}.json`;
 
-// Older cached files used the label "DV BC Defect" before it was renamed to
-// "Delayed BC Read" - the same alert, only the display text changed.
-const LABEL_RENAMES = { 'DV BC Defect': 'Delayed BC Read' };
-
 export async function loadBrakeCache(deviceId) {
   const { data, error } = await supabaseOld().storage.from(BUCKET).download(objectPath(deviceId));
   if (error || !data) return null;
   try {
-    const cache = JSON.parse(await data.text());
-    if (Array.isArray(cache.incidents)) {
-      for (const x of cache.incidents) if (LABEL_RENAMES[x.type]) x.type = LABEL_RENAMES[x.type];
-    }
-    return cache;
+    return JSON.parse(await data.text());
   } catch {
     return null;
   }

@@ -20,7 +20,7 @@ export const MODULES = {
       { key: 'brakeBinding', label: 'Brake Binding' },
       { key: 'severeBinding', label: 'Severe Binding' },
       { key: 'crOvercharge', label: 'CR Overcharge' },
-      { key: 'dvBcDefect', label: 'Delayed BC Read' },
+      { key: 'dvBcDefect', label: 'DV BC Defect' },
       { key: 'emergencyBrake', label: 'Emergency Brake' },
     ],
     logic: [
