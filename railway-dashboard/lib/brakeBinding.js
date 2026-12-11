@@ -74,7 +74,7 @@ export function findIncidents(R) {
     if (ok && start === null) start = i;
     if (start !== null && (!ok || i === R.length - 1)) {
       const e = ok ? i : i - 1;
-      if ((R[e].ts - R[start].ts) / 1000 >= 120) add('Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
+      if ((R[e].ts - R[start].ts) / 1000 >= 120) add('Suspected Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
       start = null;
     }
   }
@@ -137,7 +137,7 @@ export function findIncidents(R) {
   }
 
   // Severe Binding: a Brake Binding incident at full BC (3.0) lasting >= 300 s
-  incidents.filter((x) => x.type === 'Brake Binding' && x.bc_max >= 3.0 && x.duration_s >= 300)
+  incidents.filter((x) => x.type === 'Suspected Brake Binding' && x.bc_max >= 3.0 && x.duration_s >= 300)
     .forEach((x) => incidents.push({ ...x, type: 'Severe Binding' }));
 
   return incidents;
@@ -248,7 +248,7 @@ export function summarize(days, incidents, extra = {}) {
     lastReading: last ? ist(last, true) : null,
     daysWithData: dayKeys.filter((d) => days[d].count > 0),
     counts: {
-      brakeBinding: count('Brake Binding'),
+      brakeBinding: count('Suspected Brake Binding'),
       severeBinding: count('Severe Binding'),
       crOvercharge: count('CR Overcharge'),
       dvBcDefect: count('DV BC Defect'),
@@ -285,7 +285,9 @@ export async function brakeBindingReport(deviceId, fromDate, toDate) {
     }
     for (const x of cache.incidents) {
       const d = String(x.start).slice(0, 10);
-      if (d >= fromDate && d <= toDate && d < liveFrom) incidents.push(x);
+      if (d >= fromDate && d <= toDate && d < liveFrom) {
+        incidents.push(x.type === 'Brake Binding' ? { ...x, type: 'Suspected Brake Binding' } : x);
+      }
     }
   }
 

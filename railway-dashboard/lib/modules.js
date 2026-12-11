@@ -3,23 +3,23 @@ export const MAX_RANGE_DAYS = 366;
 
 export const MODULES = {
   brakeBinding: {
-    label: 'Brake Binding',
-    title: 'Brake Binding Report',
+    label: 'Suspected Brake Binding',
+    title: 'Suspected Brake Binding Report',
     location: 'Jaipur Division',
     istLabelled: true,
     devices: [
       { id: 'Raspberry4_6', label: 'Jaipur - Coach S3 - Raspberry4_6 - Train 19711', coach: 'S3', train: '19711', location: 'Jaipur Division' },
     ],
     cards: [
-      { key: 'brakeBinding', label: 'Brake Binding' },
+      { key: 'brakeBinding', label: 'Suspected Brake Binding' },
       { key: 'severeBinding', label: 'Severe Binding' },
       { key: 'crOvercharge', label: 'CR Overcharge' },
       { key: 'dvBcDefect', label: 'DV BC Defect' },
       { key: 'emergencyBrake', label: 'Emergency Brake' },
     ],
     logic: [
-      'Brake Binding: BP is back at or above 4.8 bar (brakes released) but BC stays above 0.6 bar continuously for 120 s or more. One continuous run is one alert.',
-      'Severe Binding: a Brake Binding incident where BC reaches the full 3.0 bar and the binding lasts 300 s or more.',
+      'Suspected Brake Binding: BP is back at or above 4.8 bar (brakes released) but BC stays above 0.6 bar continuously for 120 s or more. One continuous run is one alert.',
+      'Severe Binding: a Suspected Brake Binding incident where BC reaches the full 3.0 bar and the binding lasts 300 s or more.',
       'CR Overcharge: CR above 6.5 bar. One continuous run is one alert.',
       'Delayed BC Read: 30 s after a service application has dropped BP by 0.6 bar or more, BC is below half of the expected value, min(3.0, 2.92 x BP drop). The application must start from at least 3 released readings (BP 4.5 bar or more, BC 0.4 bar or less) in the same continuous run of readings - BP charging up after the device was switched off is not a brake application.',
       'Emergency Brake: BP falls from 4.5 bar or more to 1.0 bar or less within 10 s.',

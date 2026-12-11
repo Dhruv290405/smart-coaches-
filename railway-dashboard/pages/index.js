@@ -7,7 +7,7 @@ import { MODULES } from '../lib/modules';
 import Gauge from '../components/Gauge';
 
 const TYPE_COLORS = {
-  'Brake Binding': '#B91C1C',
+  'Suspected Brake Binding': '#B91C1C',
   'Severe Binding': '#7F1D1D',
   'CR Overcharge': '#D97706',
   'DV BC Defect': '#7C3AED',
@@ -215,7 +215,7 @@ export default function Dashboard() {
       <Head><title>Smart Coach - Monitoring Reports</title></Head>
       <div className="header">
         <h1>Smart Coach - Monitoring Reports</h1>
-        <p>Brake Binding, Bad Odour, ACP and Hot Axle - real sensor data with the corrected alert logic. All times in IST.</p>
+        <p>Suspected Brake Binding, Bad Odour, ACP and Hot Axle - real sensor data with the corrected alert logic. All times in IST.</p>
       </div>
 
       <div className="container">
@@ -267,12 +267,6 @@ export default function Dashboard() {
                 <div><span>First reading</span>{report.firstReading || '-'}</div>
                 <div><span>Last reading</span>{report.lastReading || '-'}</div>
               </div>
-              {report.daysWithData && report.readings > 0 && (
-                <div className="days-line">
-                  <span>Days with live data in this period ({report.daysWithData.length})</span>
-                  {report.daysWithData.length <= 31 ? report.daysWithData.join(', ') : `${report.daysWithData[0]} ... ${report.daysWithData[report.daysWithData.length - 1]}`}
-                </div>
-              )}
               {!report.readings && <div className="note">No readings in this period - the device was not reporting.</div>}
               {report.capped && <div className="note">This range has more readings than one report can analyse; narrow the range for exact counts.</div>}
               {report.readings > 0 && report.conflictingReadings / report.readings > 0.05 && (
