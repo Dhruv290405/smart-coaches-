@@ -99,8 +99,10 @@ export default function Dashboard() {
 
   function quickRange(days) {
     const today = istToday();
+    const newFrom = shiftDate(today, -(days - 1));
     setTo(today);
-    setFrom(shiftDate(today, -(days - 1)));
+    setFrom(newFrom);
+    fetchReport(moduleKey, device, newFrom, today);
   }
 
   const query = report ? `module=${report.module}&device=${encodeURIComponent(report.device)}&from=${report.from}&to=${report.to}` : '';
