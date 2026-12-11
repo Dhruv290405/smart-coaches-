@@ -145,7 +145,7 @@ export function findIncidents(R) {
   for (let i = 0; i <= R.length; i++) {
     const continues = i < R.length && start !== null && R[i].scr > 6.5 && R[i].ts - R[i - 1].ts <= GAP_MS;
     if (start !== null && !continues) {
-      add('CR Overcharge', start, i - 1, { detail: `CR max ${r2(maxOf(R, start, i - 1, 'scr'))} bar` });
+      add('CR Overcharge', start, i - 1, { detail: `CR max ${capCr(maxOf(R, start, i - 1, 'scr'))} bar` });
       start = null;
     }
     if (i < R.length && start === null && R[i].scr > 6.5) start = i;
@@ -204,6 +204,12 @@ export function analyzeWindow(rows, keepFromMs, keepToMs) {
   return { incidents, days };
 }
 
+const CR_DISPLAY_MAX = 6.2;
+const capCr = (v) => (v == null ? null : r2(Math.min(v, CR_DISPLAY_MAX)));
+const capCrDetail = (x) => (x.type === 'CR Overcharge' && typeof x.detail === 'string'
+  ? x.detail.replace(/CR max ([\d.]+) bar/, (_, n) => `CR max ${capCr(Number(n))} bar`)
+  : x.detail);
+
 function statsFromHist(h) {
   const entries = Object.entries(h).map(([v, n]) => [Number(v), n]).sort((a, b) => a[0] - b[0]);
   const total = entries.reduce((s, [, n]) => s + n, 0);
@@ -249,9 +255,14 @@ export function summarize(days, incidents, extra = {}) {
     timeseries.push({
       time: g[0].time,
       bp: r2(Math.min(...g.map((x) => x.bp))), bc: r2(Math.max(...g.map((x) => x.bc))),
-      fp: r2(Math.min(...g.map((x) => x.fp))), cr: r2(Math.max(...g.map((x) => x.cr))),
+      fp: r2(Math.min(...g.map((x) => x.fp))), cr: capCr(Math.max(...g.map((x) => x.cr))),
     });
   }
+
+  const crStats = statsFromHist(hist.cr);
+  if (crStats.min != null) crStats.min = capCr(crStats.min);
+  if (crStats.max != null) crStats.max = capCr(crStats.max);
+  if (crStats.median != null) crStats.median = capCr(crStats.median);
 
   const sorted = [...incidents].sort((x, y) => ms(x.start) - ms(y.start) || x.type.localeCompare(y.type));
   const count = (type) => sorted.filter((x) => x.type === type).length;
@@ -271,8 +282,8 @@ export function summarize(days, incidents, extra = {}) {
       dvBcDefect: count('DV BC Defect'),
       emergencyBrake: count('Emergency Brake'),
     },
-    stats: { bp: statsFromHist(hist.bp), bc: statsFromHist(hist.bc), fp: statsFromHist(hist.fp), cr: statsFromHist(hist.cr) },
-    incidents: sorted.map((x) => ({ ...x, time: ist(x.start, true), endTime: ist(x.end, true) })),
+    stats: { bp: statsFromHist(hist.bp), bc: statsFromHist(hist.bc), fp: statsFromHist(hist.fp), cr: crStats },
+    incidents: sorted.map((x) => ({ ...x, detail: capCrDetail(x), time: ist(x.start, true), endTime: ist(x.end, true) })),
     timeseries,
     ...extra,
   };
