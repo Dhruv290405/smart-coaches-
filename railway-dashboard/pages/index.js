@@ -222,7 +222,7 @@ export default function Dashboard() {
           <div className="field">
             <label htmlFor="module">Report</label>
             <select id="module" value={moduleKey} onChange={(e) => changeModule(e.target.value)}>
-              {Object.entries(MODULES).map(([key, m]) => <option key={key} value={key}>{m.label}</option>)}
+              {Object.entries(MODULES).filter(([key]) => key === 'brakeBinding').map(([key, m]) => <option key={key} value={key}>{m.label}</option>)}
             </select>
           </div>
           <div className="field wide">
