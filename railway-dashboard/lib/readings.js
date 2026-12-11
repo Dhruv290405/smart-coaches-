@@ -40,15 +40,16 @@ export async function readingsPage(moduleKey, deviceId, fromIso, toIso, page, pa
   const client = s.client();
   const filter = moduleKey === 'hotAxle' ? hotAxleFilter(findDevice('hotAxle', deviceId)) : (q) => q.eq(s.filterCol, deviceId);
   const apply = (q) => filter(q).gte(s.tsCol, fromIso).lte(s.tsCol, toIso);
+  const table = moduleKey === 'brakeBinding' && deviceId === 'SCBB-SIM-01' ? 'bpc_pressure_sim' : s.table;
   const from = page * pageSize;
-  const query = (withCount) => apply(client.from(s.table).select(s.cols, { count: withCount ? 'exact' : undefined }))
+  const query = (withCount) => apply(client.from(table).select(s.cols, { count: withCount ? 'exact' : undefined }))
     .order(s.tsCol, { ascending: true }).order('id', { ascending: true })
     .range(from, from + pageSize - 1);
   let { data, error, count } = await query(page === 0);
   // An exact count over millions of rows can hit the database statement timeout;
   // the page then uses the reading count from the report instead.
   if (error && page === 0 && /timeout/i.test(error.message || '')) ({ data, error, count } = await query(false));
-  if (error) throw new Error(`${s.table}: ${error.message}`);
+  if (error) throw new Error(`${table}: ${error.message}`);
   return {
     columns: s.columns,
     total: count ?? null,
