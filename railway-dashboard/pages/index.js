@@ -215,7 +215,6 @@ export default function Dashboard() {
       <Head><title>Smart Coach - Monitoring Reports</title></Head>
       <div className="header">
         <h1>Smart Coach - Monitoring Reports</h1>
-        <p>Brake Binding, Bad Odour, ACP and Hot Axle - real sensor data with the corrected alert logic. All times in IST.</p>
       </div>
 
       <div className="container">
