@@ -289,9 +289,10 @@ export default function Dashboard() {
                   {mod.cards.map((c) => {
                     const v = report.counts[c.key];
                     const isAlert = c.key !== 'normalReadings' && c.key !== 'maxTemp' && c.key !== 'coachesMonitored' && v > 0;
+                    const kpiColor = colorFor(c.label);
                     return (
-                      <div key={c.key} className={`card${isAlert ? ' alert' : ''}`}>
-                        <div className="value">{v == null ? '-' : Number(v).toLocaleString('en-IN')}</div>
+                      <div key={c.key} className={`card${isAlert ? ' alert' : ''}`} style={{ borderTop: `3px solid ${kpiColor}` }}>
+                        <div className="value" style={{ color: kpiColor }}>{v == null ? '-' : Number(v).toLocaleString('en-IN')}</div>
                         <div className="label">{c.label}</div>
                       </div>
                     );
