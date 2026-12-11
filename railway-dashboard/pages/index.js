@@ -10,7 +10,7 @@ const TYPE_COLORS = {
   'Brake Binding': '#B91C1C',
   'Severe Binding': '#7F1D1D',
   'CR Overcharge': '#D97706',
-  'DV BC Defect': '#7C3AED',
+  'Delayed BC Read': '#7C3AED',
   'Emergency Brake': '#0E7490',
   'Bad Odour Critical': '#B91C1C',
   'ACP Chain Pull': '#1E3A8A',
