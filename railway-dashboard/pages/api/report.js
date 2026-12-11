@@ -30,10 +30,12 @@ export default async function handler(req, res) {
     const data = await RUNNERS[moduleKey](device, range, days, from, to);
 
     if (moduleKey === 'brakeBinding') {
-      data.incidents = (data.incidents || []).filter((x) => x.type !== 'Brake Binding' && x.type !== 'Residual Brake Binding');
+      const hidden = new Set(['Brake Binding', 'Residual Brake Binding', 'Suspected Brake Binding']);
+      data.incidents = (data.incidents || []).filter((x) => !hidden.has(x.type));
       if (data.counts) {
         data.counts.brakeBinding = 0;
         data.counts.residualBinding = 0;
+        data.counts.suspectedBinding = 0;
       }
     }
 

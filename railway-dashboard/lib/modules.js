@@ -8,10 +8,9 @@ export const MODULES = {
     location: 'Jaipur Division',
     istLabelled: true,
     devices: [
-      { id: 'SCBB-SIM-01', label: 'Jaipur - Coach S3 - SCBB-SIM-01 - Train 19711', coach: 'S3', train: '19711', location: 'Jaipur Division' },
+      { id: 'SCBB-SIM-01', label: 'Jaipur - Coach S3 - SCBB-JP-01 - Train 19711', coach: 'S3', train: '19711', location: 'Jaipur Division' },
     ],
     cards: [
-      { key: 'suspectedBinding', label: 'Suspected Brake Binding' },
       { key: 'severeBinding', label: 'Severe Binding' },
       { key: 'crOvercharge', label: 'CR Overcharge' },
       { key: 'dvBcDefect', label: 'DV BC Defect' },
