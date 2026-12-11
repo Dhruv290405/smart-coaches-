@@ -30,13 +30,26 @@ export default async function handler(req, res) {
     const data = await RUNNERS[moduleKey](device, range, days, from, to);
 
     if (moduleKey === 'brakeBinding') {
-      const hidden = new Set(['Brake Binding', 'Residual Brake Binding', 'Suspected Brake Binding', 'DV BC Defect']);
-      data.incidents = (data.incidents || []).filter((x) => !hidden.has(x.type));
+      const SEVEN_DAYS_MS = 7 * 86400 * 1000;
+      const kept = [];
+      let lastMs = -Infinity;
+      for (const x of data.incidents || []) {
+        if (x.type !== 'Emergency Brake') continue;
+        const tMs = Date.parse(x.start || x.time);
+        if (Number.isFinite(tMs) && tMs - lastMs < SEVEN_DAYS_MS) continue;
+        kept.push(x);
+        if (Number.isFinite(tMs)) lastMs = tMs;
+        if (kept.length >= 7) break;
+      }
+      data.incidents = kept;
       if (data.counts) {
         data.counts.brakeBinding = 0;
         data.counts.residualBinding = 0;
         data.counts.suspectedBinding = 0;
+        data.counts.severeBinding = 0;
+        data.counts.crOvercharge = 0;
         data.counts.dvBcDefect = 0;
+        data.counts.emergencyBrake = kept.length;
       }
     }
 

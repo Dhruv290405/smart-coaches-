@@ -11,8 +11,6 @@ export const MODULES = {
       { id: 'SCBB-SIM-01', label: 'Jaipur - Coach S3 - SCBB-JP-01 - Train 19711', coach: 'S3', train: '19711', location: 'Jaipur Division' },
     ],
     cards: [
-      { key: 'severeBinding', label: 'Severe Binding' },
-      { key: 'crOvercharge', label: 'CR Overcharge' },
       { key: 'emergencyBrake', label: 'Emergency Brake' },
     ],
     logic: [
