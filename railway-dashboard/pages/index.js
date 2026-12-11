@@ -8,6 +8,8 @@ import Gauge from '../components/Gauge';
 
 const TYPE_COLORS = {
   'Brake Binding': '#B91C1C',
+  'Residual Brake Binding': '#EA580C',
+  'Suspected Brake Binding': '#F59E0B',
   'Severe Binding': '#7F1D1D',
   'CR Overcharge': '#D97706',
   'DV BC Defect': '#7C3AED',

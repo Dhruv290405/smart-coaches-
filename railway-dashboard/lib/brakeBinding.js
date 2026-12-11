@@ -67,15 +67,31 @@ export function findIncidents(R) {
     duration_s: Math.round((R[i1].ts - R[i0].ts) / 1000), ...extra,
   });
 
-  // Brake Binding: BP >= 4.8 and BC > 0.6 continuously for >= 120 s (a gap > 60 s breaks the run)
+  // Brake Binding (BP >= 4.8, BC > 0.6 for >= 120 s) and Suspected Brake Binding (30-119 s)
   let start = null;
   for (let i = 0; i < R.length; i++) {
     const ok = R[i].sbp >= 4.8 && R[i].sbc > 0.6 && (i === 0 || R[i].ts - R[i - 1].ts <= GAP_MS);
     if (ok && start === null) start = i;
     if (start !== null && (!ok || i === R.length - 1)) {
       const e = ok ? i : i - 1;
-      if ((R[e].ts - R[start].ts) / 1000 >= 120) add('Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
+      const dur = (R[e].ts - R[start].ts) / 1000;
+      if (dur >= 120) add('Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
+      else if (dur >= 30) add('Suspected Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
       start = null;
+    }
+  }
+
+  // Residual Brake Binding: BP >= 4.8 and 0.4 <= BC <= 0.6 continuously for >= 120 s
+  let resStart = null;
+  for (let i = 0; i < R.length; i++) {
+    const ok = R[i].sbp >= 4.8 && R[i].sbc >= 0.4 && R[i].sbc <= 0.6 && (i === 0 || R[i].ts - R[i - 1].ts <= GAP_MS);
+    if (ok && resStart === null) resStart = i;
+    if (resStart !== null && (!ok || i === R.length - 1)) {
+      const e = ok ? i : i - 1;
+      if ((R[e].ts - R[resStart].ts) / 1000 >= 120) {
+        add('Residual Brake Binding', resStart, e, { bc_max: r2(maxOf(R, resStart, e, 'sbc')) });
+      }
+      resStart = null;
     }
   }
 
@@ -249,6 +265,8 @@ export function summarize(days, incidents, extra = {}) {
     daysWithData: dayKeys.filter((d) => days[d].count > 0),
     counts: {
       brakeBinding: count('Brake Binding'),
+      residualBinding: count('Residual Brake Binding'),
+      suspectedBinding: count('Suspected Brake Binding'),
       severeBinding: count('Severe Binding'),
       crOvercharge: count('CR Overcharge'),
       dvBcDefect: count('DV BC Defect'),
@@ -266,8 +284,10 @@ const dayEndMs = (d) => Date.parse(`${d}T23:59:59.999Z`);
 const nextDay = (d) => new Date(dayStartMs(d) + 86400e3).toISOString().slice(0, 10);
 
 export async function fetchWindow(deviceId, keepFromMs, keepToMs, cap) {
-  return fetchAllRows(supabaseOld(), 'bpc_pressure', 'id,timestamp,bp,bc,fp,cr', 'timestamp',
-    new Date(keepFromMs - OVERLAP_MS).toISOString(), new Date(keepToMs + OVERLAP_MS).toISOString(),
+  const cappedToMs = Math.min(keepToMs, Date.now());
+  const table = deviceId === 'SCBB-SIM-01' ? 'bpc_pressure_sim' : 'bpc_pressure';
+  return fetchAllRows(supabaseOld(), table, 'id,timestamp,bp,bc,fp,cr', 'timestamp',
+    new Date(keepFromMs - OVERLAP_MS).toISOString(), new Date(cappedToMs).toISOString(),
     (q) => q.eq('device_id', deviceId), cap ? { cap } : undefined);
 }
 
