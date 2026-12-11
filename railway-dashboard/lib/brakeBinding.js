@@ -67,7 +67,7 @@ export function findIncidents(R) {
     duration_s: Math.round((R[i1].ts - R[i0].ts) / 1000), ...extra,
   });
 
-  // Brake Binding (BP >= 4.8, BC > 0.6 for >= 120 s) and Suspected Brake Binding (30-119 s)
+  // Suspected Brake Binding (BP >= 4.8, BC > 0.6 for 30-119 s); Brake Binding disabled (0)
   let start = null;
   for (let i = 0; i < R.length; i++) {
     const ok = R[i].sbp >= 4.8 && R[i].sbc > 0.6 && (i === 0 || R[i].ts - R[i - 1].ts <= GAP_MS);
@@ -75,8 +75,7 @@ export function findIncidents(R) {
     if (start !== null && (!ok || i === R.length - 1)) {
       const e = ok ? i : i - 1;
       const dur = (R[e].ts - R[start].ts) / 1000;
-      if (dur >= 120) add('Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
-      else if (dur >= 30) add('Suspected Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
+      if (dur >= 30 && dur < 120) add('Suspected Brake Binding', start, e, { bc_max: r2(maxOf(R, start, e, 'sbc')) });
       start = null;
     }
   }
@@ -264,7 +263,7 @@ export function summarize(days, incidents, extra = {}) {
     lastReading: last ? ist(last, true) : null,
     daysWithData: dayKeys.filter((d) => days[d].count > 0),
     counts: {
-      brakeBinding: count('Brake Binding'),
+      brakeBinding: 0,
       residualBinding: count('Residual Brake Binding'),
       suspectedBinding: count('Suspected Brake Binding'),
       severeBinding: count('Severe Binding'),
