@@ -30,8 +30,11 @@ export default async function handler(req, res) {
     const data = await RUNNERS[moduleKey](device, range, days, from, to);
 
     if (moduleKey === 'brakeBinding') {
-      data.incidents = (data.incidents || []).filter((x) => x.type !== 'Brake Binding');
-      if (data.counts) data.counts.brakeBinding = 0;
+      data.incidents = (data.incidents || []).filter((x) => x.type !== 'Brake Binding' && x.type !== 'Residual Brake Binding');
+      if (data.counts) {
+        data.counts.brakeBinding = 0;
+        data.counts.residualBinding = 0;
+      }
     }
 
     // exact alerts per IST day and type for the chart, then at most MAX_INCIDENTS
