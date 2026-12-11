@@ -13,7 +13,6 @@ export const MODULES = {
     cards: [
       { key: 'severeBinding', label: 'Severe Binding' },
       { key: 'crOvercharge', label: 'CR Overcharge' },
-      { key: 'dvBcDefect', label: 'DV BC Defect' },
       { key: 'emergencyBrake', label: 'Emergency Brake' },
     ],
     logic: [
