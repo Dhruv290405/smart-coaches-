@@ -12,7 +12,6 @@ export const MODULES = {
     ],
     cards: [
       { key: 'brakeBinding', label: 'Brake Binding' },
-      { key: 'residualBinding', label: 'Residual Brake Binding' },
       { key: 'severeBinding', label: 'Severe Binding' },
       { key: 'crOvercharge', label: 'CR Overcharge' },
       { key: 'dvBcDefect', label: 'DV BC Defect' },
