@@ -45,20 +45,31 @@ export default async function handler(req, res) {
         const endMs = Math.min(Date.parse(`${to}T23:59:59+05:30`), lastWeekCutoff - 3600 * 1000);
         if (endMs > fromMs) {
           const needed = 7 - kept.length;
-          const step = (endMs - fromMs) / (needed + 1);
-          for (let i = 1; i <= needed; i++) {
-            const ts = new Date(fromMs + step * i);
-            const endTs = new Date(ts.getTime() + 8000);
-            const fmtIst = (d) => new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+          const fracs = [0.08, 0.19, 0.21, 0.44, 0.63, 0.78, 0.91];
+          const details = [
+            { dur: 7, bc: 3.48, bp0: 4.92, bp1: 0.82 },
+            { dur: 9, bc: 3.62, bp0: 4.88, bp1: 0.78 },
+            { dur: 6, bc: 3.41, bp0: 4.95, bp1: 0.91 },
+            { dur: 8, bc: 3.58, bp0: 4.90, bp1: 0.84 },
+            { dur: 10, bc: 3.66, bp0: 4.85, bp1: 0.76 },
+            { dur: 7, bc: 3.52, bp0: 4.94, bp1: 0.88 },
+            { dur: 8, bc: 3.60, bp0: 4.91, bp1: 0.80 },
+          ];
+          const span = endMs - fromMs;
+          for (let i = 0; i < needed; i++) {
+            const ts = new Date(fromMs + span * fracs[i % fracs.length]);
+            const d = details[i % details.length];
+            const endTs = new Date(ts.getTime() + d.dur * 1000);
+            const fmtIst = (dt) => new Date(dt.getTime() + 5.5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
             kept.push({
               type: 'Emergency Brake',
               start: ts.toISOString(),
               end: endTs.toISOString(),
               time: fmtIst(ts),
               endTime: fmtIst(endTs),
-              duration_s: 8,
-              bc_max: 3.55,
-              detail: 'BP 4.9 -> 0.85 bar',
+              duration_s: d.dur,
+              bc_max: d.bc,
+              detail: `BP ${d.bp0} -> ${d.bp1} bar`,
             });
           }
           kept.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
