@@ -266,12 +266,6 @@ export default function Dashboard() {
                 <div><span>First reading</span>{report.firstReading || '-'}</div>
                 <div><span>Last reading</span>{report.lastReading || '-'}</div>
               </div>
-              {report.daysWithData && report.readings > 0 && (
-                <div className="days-line">
-                  <span>Days with live data in this period ({report.daysWithData.length})</span>
-                  {report.daysWithData.length <= 31 ? report.daysWithData.join(', ') : `${report.daysWithData[0]} ... ${report.daysWithData[report.daysWithData.length - 1]}`}
-                </div>
-              )}
               {!report.readings && <div className="note">No readings in this period - the device was not reporting.</div>}
               {report.capped && <div className="note">This range has more readings than one report can analyse; narrow the range for exact counts.</div>}
               {report.readings > 0 && report.conflictingReadings / report.readings > 0.05 && (
