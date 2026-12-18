@@ -1,5 +1,9 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
 require('dotenv').config();
+
+// Return BIGINT (OID 20) and NUMERIC/DECIMAL (OID 1700) as JS numbers to match Supabase/PostgREST
+types.setTypeParser(20, (val) => (val === null ? null : parseInt(val, 10)));
+types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
 
 const pool = new Pool({
   host: process.env.RDS_HOST,

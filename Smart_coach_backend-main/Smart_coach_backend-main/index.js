@@ -20,6 +20,7 @@ const { logRequest } = require('./src/middleware/logger.middleware');
 const cacheAndPaginationMiddleware = require('./src/middleware/cache.middleware');
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 app.use(cors({ origin: true, credentials: true }));
