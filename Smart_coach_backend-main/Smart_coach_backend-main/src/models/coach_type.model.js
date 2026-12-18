@@ -1,17 +1,13 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
-const { toMySQLDatetime } = require("../middleware/datetime");
 const BaseModel = require("./base.model");
+const db = require('../config/rdsDb');
 
 class Coach_typeModel extends BaseModel {
   constructor() {
     super("coach_type");
   }
 
-  async getAllCoachType(deviceId) {
-    const { data: rows, error } = await supabaseAdmin
-      .from('coach_type')
-      .select('*');
-    if (error) throw error;
+  async getAllCoachType() {
+    const { rows } = await db.query('SELECT * FROM "coach_type"');
     return rows;
   }
 }

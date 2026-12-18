@@ -1,5 +1,5 @@
 const supabase = require('../config/supabaseOld');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 const PNEUMATIC_COLUMNS_BP = `timestamp, bp, fp, cr, bc, brake_status, brake_duration, brake_fault, coach_no, device_id, brake_applied_time, brake_released_time`;
 const PRESSURE_COLUMNS_PL = `timestamp, bp_pressure, coach_number, device_id, brake_applied_time, brake_released_time`;
@@ -144,9 +144,9 @@ const Pneumatic = {
                     const { data: rows } = await supabase.from('coaches_railway').select('device_id, Location');
                     if (rows && rows.length > 0) allowedCoachRows = rows;
                 }
-                if (allowedCoachRows.length === 0 && supabaseAdmin) {
-                    const { data: rows } = await supabaseAdmin.from('coaches_railway').select('device_id, Location');
-                    if (rows && rows.length > 0) allowedCoachRows = rows;
+                if (allowedCoachRows.length === 0) {
+                    const { rows: rdsRows } = await db.query('SELECT "device_id", "Location" FROM "coaches_railway"');
+                    if (rdsRows && rdsRows.length > 0) allowedCoachRows = rdsRows;
                 }
 
                 const normUserLoc = String(userLoc).trim().toLowerCase();
@@ -202,15 +202,27 @@ const Pneumatic = {
                 usedFallback = true;
             }
 
-            if (!data && usedFallback && supabaseAdmin) {
-                const fallback = await fetchPagedRows(
-                    buildQuery(supabaseAdmin, 'pressure_logs', PRESSURE_COLUMNS_PL),
-                    rowLimit
-                );
-                if (fallback.error) {
-                    console.warn("pressure_logs fallback error:", fallback.error.message);
+            if (!data && usedFallback) {
+                try {
+                    const fbParams = [];
+                    const fbConds = [];
+                    if (deviceId) { fbParams.push(deviceId); fbConds.push(`"device_id" = $${fbParams.length}`); }
+                    if (authorizedDeviceIds) {
+                        const ph = authorizedDeviceIds.map(d => { fbParams.push(d); return `$${fbParams.length}`; });
+                        fbConds.push(`"device_id" IN (${ph.join(', ')})`);
+                    }
+                    if (dateBounds.start) { fbParams.push(dateBounds.start); fbConds.push(`"timestamp" >= $${fbParams.length}`); }
+                    if (dateBounds.endExclusive) { fbParams.push(dateBounds.endExclusive); fbConds.push(`"timestamp" < $${fbParams.length}`); }
+                    else if (dateBounds.endInclusive) { fbParams.push(dateBounds.endInclusive); fbConds.push(`"timestamp" <= $${fbParams.length}`); }
+                    let fbSql = `SELECT ${PRESSURE_COLUMNS_PL} FROM "pressure_logs"`;
+                    if (fbConds.length) fbSql += ` WHERE ${fbConds.join(' AND ')}`;
+                    fbParams.push(rowLimit);
+                    fbSql += ` ORDER BY "timestamp" DESC LIMIT $${fbParams.length}`;
+                    const { rows: fbRows } = await db.query(fbSql, fbParams);
+                    data = (fbRows || []).map(normalizeRow);
+                } catch (fbErr) {
+                    console.warn("pressure_logs fallback error:", fbErr.message);
                 }
-                data = (fallback.data || []).map(normalizeRow);
             }
 
             if (!data || data.length === 0) return [];
@@ -239,10 +251,13 @@ const Pneumatic = {
                 usedFallback = true;
             }
 
-            if (!data && usedFallback && supabaseAdmin) {
-                const { data: fbData, error: fbErr } = await supabaseAdmin.from('pressure_logs').select(`timestamp, bp_pressure, device_id, coach_number as coach_no`);
-                if (fbErr) console.warn("pressure_logs fallback error:", fbErr.message);
-                data = (fbData || []).map(normalizeRow);
+            if (!data && usedFallback) {
+                try {
+                    const { rows: fbData } = await db.query('SELECT "timestamp", "bp_pressure", "device_id", "coach_number" AS "coach_no" FROM "pressure_logs"');
+                    data = (fbData || []).map(normalizeRow);
+                } catch (fbErr) {
+                    console.warn("pressure_logs fallback error:", fbErr.message);
+                }
             }
 
             if (!data || data.length === 0) return [];
@@ -255,9 +270,9 @@ const Pneumatic = {
                         const r = await supabase.from('coaches_railway').select('device_id').ilike('Location', userLoc);
                         allowedDevices = r.data;
                     }
-                    if ((!allowedDevices || allowedDevices.length === 0) && supabaseAdmin) {
-                        const r = await supabaseAdmin.from('coaches_railway').select('device_id').ilike('Location', userLoc);
-                        allowedDevices = r.data;
+                    if (!allowedDevices || allowedDevices.length === 0) {
+                        const { rows: rdsDevices } = await db.query('SELECT "device_id" FROM "coaches_railway" WHERE "Location" ILIKE $1', [userLoc]);
+                        allowedDevices = rdsDevices;
                     }
                     if (allowedDevices && allowedDevices.length > 0) {
                         const deviceIds = allowedDevices.map(d => d.device_id);

@@ -18,7 +18,7 @@
  *  - Blocked coaches (acp blocked list) are ignored.
  */
 const acpSupabase = require('../config/supabaseAcp');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const AcpModel = require('../models/acpModel');
 const { broadcastPushNotification } = require('../utils/notificationService');
 const { formatIST } = require('./brakeFaultWatcher');
@@ -95,15 +95,11 @@ function buildMessage(row) {
 async function recentlySent(title) {
   try {
     const since = new Date(Date.now() - REMINDER_MS).toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('user_notifications')
-      .select('id')
-      .eq('type', 'ACP')
-      .eq('title', title)
-      .gte('created_at', since)
-      .limit(1);
-    if (error) return false;
-    return (data || []).length > 0;
+    const { rows } = await db.query(
+      'SELECT "id" FROM "user_notifications" WHERE "type" = $1 AND "title" = $2 AND "created_at" >= $3 LIMIT 1',
+      ['ACP', title, since]
+    );
+    return (rows || []).length > 0;
   } catch (_) {
     return false;
   }

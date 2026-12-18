@@ -1,135 +1,73 @@
-const supabaseAdmin = require("../config/supabaseAdmin");
+const db = require("../config/rdsDb");
 
 const HardwareIssueModel = {
   async getDeviceMapping(deviceId) {
-    const { data, error } = await supabaseAdmin
-      .from("device_compartment_mapping")
-      .select("*")
-      .eq("device_id", deviceId)
-      .maybeSingle();
-    if (error) throw error;
-    return data;
+    const { rows } = await db.query('SELECT * FROM "device_compartment_mapping" WHERE "device_id" = $1 LIMIT 1', [deviceId]);
+    return rows[0] || null;
   },
 
   async getOpenIssue(deviceId) {
-    const { data, error } = await supabaseAdmin
-      .from("hardware_issues")
-      .select("*")
-      .eq("device_id", deviceId)
-      .eq("status", "open")
-      .order("id", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (error) throw error;
-    return data;
+    const { rows } = await db.query('SELECT * FROM "hardware_issues" WHERE "device_id" = $1 AND "status" = $2 ORDER BY "id" DESC LIMIT 1', [deviceId, 'open']);
+    return rows[0] || null;
   },
 
   async recordIssue(deviceId, issueType) {
     const mapping = await this.getDeviceMapping(deviceId);
-    if (!mapping) {
-      const err = new Error("Unknown device_id, no compartment mapping found");
-      err.code = "UNKNOWN_DEVICE";
-      throw err;
-    }
-
+    if (!mapping) { const err = new Error("Unknown device_id, no compartment mapping found"); err.code = "UNKNOWN_DEVICE"; throw err; }
     const open = await this.getOpenIssue(deviceId);
-    if (open) {
-      const err = new Error("Compartment already has an open issue");
-      err.code = "OPEN_EXISTS";
-      err.existing = open;
-      throw err;
-    }
-
+    if (open) { const err = new Error("Compartment already has an open issue"); err.code = "OPEN_EXISTS"; err.existing = open; throw err; }
     const now = new Date().toISOString();
-    const { data, error } = await supabaseAdmin
-      .from("hardware_issues")
-      .insert({
-        device_id: deviceId,
-        train_no: mapping.train_no,
-        coach_no: mapping.coach_no,
-        compartment_no: mapping.compartment_no,
-        issue_type: issueType,
-        status: "open",
-        opened_at: now,
-        created_at: now,
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-    return data;
+    const { data } = await db.insert("hardware_issues", {
+      device_id: deviceId, train_no: mapping.train_no, coach_no: mapping.coach_no,
+      compartment_no: mapping.compartment_no, issue_type: issueType, status: "open", opened_at: now, created_at: now,
+    });
+    return data[0];
   },
 
   async resetIssue(deviceId) {
     const open = await this.getOpenIssue(deviceId);
     if (!open) return null;
-
     const closedAt = new Date();
-    const responseSeconds = Math.max(
-      1,
-      Math.round((closedAt.getTime() - new Date(open.opened_at).getTime()) / 1000)
+    const responseSeconds = Math.max(1, Math.round((closedAt.getTime() - new Date(open.opened_at).getTime()) / 1000));
+    const { rows } = await db.query(
+      'UPDATE "hardware_issues" SET "status" = $1, "closed_at" = $2, "response_seconds" = $3 WHERE "id" = $4 RETURNING *',
+      ['closed', closedAt.toISOString(), responseSeconds, open.id]
     );
-
-    const { data, error } = await supabaseAdmin
-      .from("hardware_issues")
-      .update({
-        status: "closed",
-        closed_at: closedAt.toISOString(),
-        response_seconds: responseSeconds,
-      })
-      .eq("id", open.id)
-      .select()
-      .single();
-
-    if (error) throw error;
-    return data;
+    return rows[0];
   },
 
   async getAll({ status, coachNo, trainNo, compartmentNo, deviceId, issueType, dateFrom, dateTo, limit = 200 } = {}) {
-    try {
-      let query = supabaseAdmin
-        .from("hardware_issues")
-        .select("*")
-        .order("id", { ascending: false });
-
-      if (status) query = query.eq("status", status);
-      if (coachNo) query = query.eq("coach_no", coachNo);
-      if (trainNo) query = query.eq("train_no", trainNo);
-      if (compartmentNo) query = query.eq("compartment_no", compartmentNo);
-      if (deviceId) query = query.eq("device_id", deviceId);
-      if (issueType) query = query.eq("issue_type", issueType);
-      if (dateFrom) query = query.gte("opened_at", dateFrom);
-      if (dateTo) query = query.lte("opened_at", dateTo);
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return data || [];
-    } catch (err) {
-      console.error("HardwareIssue Model getAll error:", err.message);
-      throw err;
-    }
+    const params = [];
+    const conditions = [];
+    if (status) { params.push(status); conditions.push(`"status" = $${params.length}`); }
+    if (coachNo) { params.push(coachNo); conditions.push(`"coach_no" = $${params.length}`); }
+    if (trainNo) { params.push(trainNo); conditions.push(`"train_no" = $${params.length}`); }
+    if (compartmentNo) { params.push(compartmentNo); conditions.push(`"compartment_no" = $${params.length}`); }
+    if (deviceId) { params.push(deviceId); conditions.push(`"device_id" = $${params.length}`); }
+    if (issueType) { params.push(issueType); conditions.push(`"issue_type" = $${params.length}`); }
+    if (dateFrom) { params.push(dateFrom); conditions.push(`"opened_at" >= $${params.length}`); }
+    if (dateTo) { params.push(dateTo); conditions.push(`"opened_at" <= $${params.length}`); }
+    let sql = 'SELECT * FROM "hardware_issues"';
+    if (conditions.length) sql += ` WHERE ${conditions.join(' AND ')}`;
+    sql += ' ORDER BY "id" DESC';
+    const { rows } = await db.query(sql, params);
+    return rows || [];
   },
 
   async getReportSummary({ dateFrom, dateTo, trainNo, coachNo, compartmentNo, deviceId, issueType } = {}) {
-    let query = supabaseAdmin
-      .from("hardware_issues")
-      .select("*")
-      .order("opened_at", { ascending: false });
-
-    if (dateFrom) query = query.gte("opened_at", dateFrom);
-    if (dateTo) query = query.lte("opened_at", dateTo);
-    if (trainNo) query = query.eq("train_no", trainNo);
-    if (coachNo) query = query.eq("coach_no", coachNo);
-    if (compartmentNo) query = query.eq("compartment_no", compartmentNo);
-    if (deviceId) query = query.eq("device_id", deviceId);
-    if (issueType) query = query.eq("issue_type", issueType);
-
-    const { data, error } = await query;
-    if (error) {
-      console.error("HardwareIssue Model getReportSummary error:", error.message);
-      throw error;
-    }
-
+    const params = [];
+    const conditions = [];
+    if (dateFrom) { params.push(dateFrom); conditions.push(`"opened_at" >= $${params.length}`); }
+    if (dateTo) { params.push(dateTo); conditions.push(`"opened_at" <= $${params.length}`); }
+    if (trainNo) { params.push(trainNo); conditions.push(`"train_no" = $${params.length}`); }
+    if (coachNo) { params.push(coachNo); conditions.push(`"coach_no" = $${params.length}`); }
+    if (compartmentNo) { params.push(compartmentNo); conditions.push(`"compartment_no" = $${params.length}`); }
+    if (deviceId) { params.push(deviceId); conditions.push(`"device_id" = $${params.length}`); }
+    if (issueType) { params.push(issueType); conditions.push(`"issue_type" = $${params.length}`); }
+    let sql = 'SELECT * FROM "hardware_issues"';
+    if (conditions.length) sql += ` WHERE ${conditions.join(' AND ')}`;
+    sql += ' ORDER BY "opened_at" DESC';
+    const { rows: data } = await db.query(sql, params);
     const rows = data || [];
 
     const totalCount = rows.length;

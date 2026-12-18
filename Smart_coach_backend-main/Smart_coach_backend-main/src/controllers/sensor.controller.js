@@ -2,7 +2,7 @@ const { validationResult } = require('express-validator');
 const { successResponse, errorResponse } = require('../utils/response');
 const sensorModel = require('../models/sensor.model');
 const deviceModel = require('../models/device.model');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const { toMySQLDatetime } = require('../middleware/datetime');
 
 const sensorController = {
@@ -59,25 +59,16 @@ const sensorController = {
       } = req.body;
 
       // Validate value_type/category exists
-      const { data: catRow, error: catErr } = await supabaseAdmin
-        .from('value_type_master')
-        .select('value_type_id')
-        .eq('value_type_id', category)
-        .limit(1);
-
-      if (catErr) throw catErr;
+      const catRow = await db.select('value_type_master', ['value_type_id'], { value_type_id: category });
       if (!catRow || catRow.length === 0) {
         return errorResponse(res, 'Invalid category (value type)', 400);
       }
 
       // Validate all units exist
       if (unit_ids.length > 0) {
-        const { data: unitRows, error: unitErr } = await supabaseAdmin
-          .from('unit_master')
-          .select('unit_id')
-          .in('unit_id', unit_ids);
-
-        if (unitErr) throw unitErr;
+        const { rows: unitRows } = await db.query(
+          `SELECT unit_id FROM unit_master WHERE unit_id = ANY($1)`, [unit_ids]
+        );
         if (!unitRows || unitRows.length !== unit_ids.length) {
           return errorResponse(res, 'One or more unit IDs are invalid', 400);
         }
@@ -85,12 +76,9 @@ const sensorController = {
 
       // Validate all devices exist
       if (device_ids.length > 0) {
-        const { data: deviceRows, error: devErr } = await supabaseAdmin
-          .from('device_master')
-          .select('device_id')
-          .in('device_id', device_ids);
-
-        if (devErr) throw devErr;
+        const { rows: deviceRows } = await db.query(
+          `SELECT device_id FROM device_master WHERE device_id = ANY($1)`, [device_ids]
+        );
         if (!deviceRows || deviceRows.length !== device_ids.length) {
           return errorResponse(res, 'One or more device IDs are invalid', 400);
         }
@@ -99,46 +87,35 @@ const sensorController = {
       // Insert into sensor_master
       const created_at = toMySQLDatetime();
 
-      const { data: result, error: insertErr } = await supabaseAdmin
-        .from('sensor_master')
-        .insert([{
-          sensor_type_name,
-          category,
-          name,
-          description: description || null,
-          value_format,
-          min_expected_value: min_expected_value || null,
-          max_expected_value: max_expected_value || null,
-          sampling_frequency,
-          time_interval,
-          is_active,
-          created_at,
-          created_by
-        }])
-        .select();
-
-      if (insertErr) throw insertErr;
+      const result = await db.insert('sensor_master', {
+        sensor_type_name,
+        category,
+        name,
+        description: description || null,
+        value_format,
+        min_expected_value: min_expected_value || null,
+        max_expected_value: max_expected_value || null,
+        sampling_frequency,
+        time_interval,
+        is_active,
+        created_at,
+        created_by
+      });
 
       const sensor_id = result[0].sensor_type_id;
 
       // Map units (sensor_mapping)
       if (unit_ids.length > 0) {
-        const unitValues = unit_ids.map((unit_id) => ({ sensor_id, unit_id }));
-        const { error: mapUnitErr } = await supabaseAdmin
-          .from('sensor_unit_mapping')
-          .insert(unitValues);
-
-        if (mapUnitErr) throw mapUnitErr;
+        for (const unit_id of unit_ids) {
+          await db.insert('sensor_unit_mapping', { sensor_id, unit_id });
+        }
       }
 
       // Map devices (sensor_device_mapping)
       if (device_ids.length > 0) {
-        const deviceValues = device_ids.map((device_id) => ({ sensor_id, device_id }));
-        const { error: mapDevErr } = await supabaseAdmin
-          .from('sensor_device_mapping')
-          .insert(deviceValues);
-
-        if (mapDevErr) throw mapDevErr;
+        for (const device_id of device_ids) {
+          await db.insert('sensor_device_mapping', { sensor_id, device_id });
+        }
       }
 
       return successResponse(
@@ -237,110 +214,72 @@ const sensorController = {
         device_ids = []
       } = req.body;
 
-      // ✅ Check if sensor exists
-      const { data: existingRows, error: existErr } = await supabaseAdmin
-        .from('sensor_master')
-        .select('*')
-        .eq('sensor_type_id', sensor_type_id);
-
-      if (existErr) throw existErr;
+      // Check if sensor exists
+      const existingRows = await db.select('sensor_master', ['*'], { sensor_type_id });
       if (!existingRows || existingRows.length === 0) {
         return errorResponse(res, 'Sensor not found', 404);
       }
 
-      // ✅ Validate category
-      const { data: catRow, error: catErr } = await supabaseAdmin
-        .from('value_type_master')
-        .select('value_type_id')
-        .eq('value_type_id', category)
-        .limit(1);
-
-      if (catErr) throw catErr;
+      // Validate category
+      const catRow = await db.select('value_type_master', ['value_type_id'], { value_type_id: category });
       if (!catRow || catRow.length === 0) {
         return errorResponse(res, 'Invalid category (value type)', 400);
       }
 
-      // ✅ Validate all unit_ids
+      // Validate all unit_ids
       if (unit_ids.length > 0) {
-        const { data: unitRows, error: unitErr } = await supabaseAdmin
-          .from('unit_master')
-          .select('unit_id')
-          .in('unit_id', unit_ids);
-
-        if (unitErr) throw unitErr;
+        const { rows: unitRows } = await db.query(
+          `SELECT unit_id FROM unit_master WHERE unit_id = ANY($1)`, [unit_ids]
+        );
         if (!unitRows || unitRows.length !== unit_ids.length) {
           return errorResponse(res, 'One or more unit IDs are invalid', 400);
         }
       }
 
-      // ✅ Validate all device_ids
+      // Validate all device_ids
       if (device_ids.length > 0) {
-        const { data: deviceRows, error: devErr } = await supabaseAdmin
-          .from('device_master')
-          .select('device_id')
-          .in('device_id', device_ids);
-
-        if (devErr) throw devErr;
+        const { rows: deviceRows } = await db.query(
+          `SELECT device_id FROM device_master WHERE device_id = ANY($1)`, [device_ids]
+        );
         if (!deviceRows || deviceRows.length !== device_ids.length) {
           return errorResponse(res, 'One or more device IDs are invalid', 400);
         }
       }
 
-      // ✅ Update sensor_master
+      // Update sensor_master
       const updated_at = toMySQLDatetime();
 
-      const { error: updateErr } = await supabaseAdmin
-        .from('sensor_master')
-        .update({
-          sensor_type_name,
-          category,
-          name,
-          description: description || null,
-          value_format,
-          min_expected_value: min_expected_value || null,
-          max_expected_value: max_expected_value || null,
-          sampling_frequency,
-          time_interval,
-          is_active,
-          updated_at,
-          updated_by
-        })
-        .eq('sensor_type_id', sensor_type_id);
+      await db.update('sensor_master', {
+        sensor_type_name,
+        category,
+        name,
+        description: description || null,
+        value_format,
+        min_expected_value: min_expected_value || null,
+        max_expected_value: max_expected_value || null,
+        sampling_frequency,
+        time_interval,
+        is_active,
+        updated_at,
+        updated_by
+      }, { sensor_type_id });
 
-      if (updateErr) throw updateErr;
-
-      // ✅ Replace unit mappings
-      const { error: delUnitErr } = await supabaseAdmin
-        .from('sensor_unit_mapping')
-        .delete()
-        .eq('sensor_id', sensor_type_id);
-
-      if (delUnitErr) throw delUnitErr;
+      // Replace unit mappings
+      await db.delete('sensor_unit_mapping', { sensor_id: sensor_type_id });
 
       if (unit_ids.length > 0) {
-        const unitValues = unit_ids.map(unit_id => ({ sensor_id: sensor_type_id, unit_id }));
-        const { error: insUnitErr } = await supabaseAdmin
-          .from('sensor_unit_mapping')
-          .insert(unitValues);
-
-        if (insUnitErr) throw insUnitErr;
+        for (const unit_id of unit_ids) {
+          await db.insert('sensor_unit_mapping', { sensor_id: sensor_type_id, unit_id });
+        }
       }
 
-      // ✅ Replace device mappings
-      const { error: delDevErr } = await supabaseAdmin
-        .from('sensor_device_mapping')
-        .delete()
-        .eq('sensor_id', sensor_type_id);
-
-      if (delDevErr) throw delDevErr;
+      // Replace device mappings
+      await db.delete('sensor_device_mapping', { sensor_id: sensor_type_id });
 
       if (device_ids.length > 0) {
-        const deviceValues = device_ids.map(device_id => ({ sensor_id: sensor_type_id, device_id }));
-        const { error: insDevErr } = await supabaseAdmin
-          .from('sensor_device_mapping')
-          .insert(deviceValues);
-
-        if (insDevErr) throw insDevErr;
+        for (const device_id of device_ids) {
+          await db.insert('sensor_device_mapping', { sensor_id: sensor_type_id, device_id });
+        }
       }
 
       return successResponse(res, 'Sensor updated successfully', {
@@ -484,20 +423,10 @@ const sensorController = {
       // If no start_date provided, default to last 24 hours
       const startDate = start_date || new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-      let dbQuery = supabaseAdmin
-        .from('sensor_readings')
-        .select('*')
-        .eq('sensor_id', id)
-        .gte('reading_time', startDate)
-        .lte('reading_time', end_date)
-        .order('reading_time', { ascending: false });
-
-      if (limit) {
-        dbQuery = dbQuery.limit(parseInt(limit));
-      }
-
-      const { data: readings, error } = await dbQuery;
-      if (error) throw error;
+      const { rows: readings } = await db.query(
+        `SELECT * FROM sensor_readings WHERE sensor_id = $1 AND reading_time >= $2 AND reading_time <= $3 ORDER BY reading_time DESC LIMIT $4`,
+        [id, startDate, end_date, parseInt(limit)]
+      );
 
       return successResponse(res, 'Readings retrieved successfully', {
         sensor_id: id,
@@ -556,23 +485,24 @@ const sensorController = {
         return errorResponse(res, 'Sensor not found', 404);
       }
 
-      let dbQuery = supabaseAdmin
-        .from('sensor_alerts')
-        .select('*')
-        .eq('sensor_id', id)
-        .order('created_at', { ascending: false })
-        .limit(parseInt(limit));
+      let sql = `SELECT * FROM sensor_alerts WHERE sensor_id = $1`;
+      const params = [id];
+      let idx = 2;
 
       if (resolved !== undefined) {
-        dbQuery = dbQuery.eq('resolved', resolved === 'true');
+        sql += ` AND resolved = $${idx++}`;
+        params.push(resolved === 'true');
       }
 
       if (start_date) {
-        dbQuery = dbQuery.gte('created_at', start_date).lte('created_at', end_date);
+        sql += ` AND created_at >= $${idx++} AND created_at <= $${idx++}`;
+        params.push(start_date, end_date);
       }
 
-      const { data: alerts, error } = await dbQuery;
-      if (error) throw error;
+      sql += ` ORDER BY created_at DESC LIMIT $${idx++}`;
+      params.push(parseInt(limit));
+
+      const { rows: alerts } = await db.query(sql, params);
 
       return successResponse(res, 'Alerts retrieved successfully', {
         sensor_id: id,
@@ -653,13 +583,9 @@ const sensorController = {
       }
 
       // Check if alert exists
-      const { data: alerts, error: alertErr } = await supabaseAdmin
-        .from('sensor_alerts')
-        .select('*')
-        .eq('id', alertId)
-        .eq('sensor_id', id);
-
-      if (alertErr) throw alertErr;
+      const { rows: alerts } = await db.query(
+        `SELECT * FROM sensor_alerts WHERE id = $1 AND sensor_id = $2`, [alertId, id]
+      );
 
       if (!alerts || alerts.length === 0) {
         return errorResponse(res, 'Alert not found', 404);
@@ -675,17 +601,12 @@ const sensorController = {
         resolved_notes: resolved_notes !== undefined ? resolved_notes : alert.resolved_notes
       };
 
-      const { error: updErr } = await supabaseAdmin
-        .from('sensor_alerts')
-        .update({
-          resolved: updateData.resolved,
-          resolved_by: updateData.resolved_by,
-          resolved_at: updateData.resolved_at,
-          resolved_notes: updateData.resolved_notes
-        })
-        .eq('id', alertId);
-
-      if (updErr) throw updErr;
+      await db.update('sensor_alerts', {
+        resolved: updateData.resolved,
+        resolved_by: updateData.resolved_by,
+        resolved_at: updateData.resolved_at,
+        resolved_notes: updateData.resolved_notes
+      }, { id: alertId });
 
       return successResponse(res, 'Alert updated successfully', { id: alertId });
     } catch (error) {

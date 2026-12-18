@@ -1,7 +1,7 @@
 const { successResponse, errorResponse } = require("../utils/response");
 const sensorConfigModel = require("../models/sensor_config.model");
 const { toMySQLDatetime } = require("../middleware/datetime");
-const supabaseAdmin = require("../config/supabaseAdmin");
+const db = require("../config/rdsDb");
 const rbac = require("../utils/rbac");
 
 const sensorConfigController = {
@@ -83,9 +83,7 @@ const sensorConfigController = {
         if (scopedRegionIds.length === 0) {
           configs = [];
         } else {
-          const { data: trains } = await supabaseAdmin
-            .from('train_master')
-            .select('train_number,region_id,origination_region_id');
+          const trains = await db.select('train_master', ['train_number', 'region_id', 'origination_region_id']);
 
           const regionsByNumber = new Map();
           for (const t of trains || []) {

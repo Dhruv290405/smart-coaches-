@@ -177,13 +177,10 @@ const coachController = {
   async getCoachById(req, res, next) {
     try {
       const { id } = req.params;
-      const { data: coach, error } = await require('../config/supabaseAdmin')
-        .from('coach_master')
-        .select('*')
-        .eq('coach_id', id)
-        .single();
+      const { rows } = await require('../config/rdsDb').query('SELECT * FROM "coach_master" WHERE "coach_id" = $1 LIMIT 1', [id]);
+      const coach = rows[0] || null;
 
-      if (error || !coach) {
+      if (!coach) {
         return errorResponse(res, `Coach with ID "${id}" not found.`, 404);
       }
 

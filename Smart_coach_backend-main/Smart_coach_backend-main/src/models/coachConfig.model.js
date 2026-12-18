@@ -1,20 +1,11 @@
-const supabaseAdmin = require("../config/supabaseAdmin");
+const db = require("../config/rdsDb");
 
 class CoachConfigModel {
     async getDetailsByCoach(coachNo) {
-        const { data: coachRows, error: err1 } = await supabaseAdmin
-            .from('coach_master')
-            .select('*')
-            .eq('coach_unique_id', coachNo);
-
-        if (err1) throw err1;
+        const { rows: coachRows } = await db.query('SELECT * FROM "coach_master" WHERE "coach_unique_id" = $1', [coachNo]);
 
         if (!coachRows || coachRows.length === 0) {
-            const { data: fallbackRows, error: fbErr } = await supabaseAdmin
-                .from('coach_configurations')
-                .select('*')
-                .eq('coach_no', coachNo);
-            if (fbErr) throw fbErr;
+            const { rows: fallbackRows } = await db.query('SELECT * FROM "coach_configurations" WHERE "coach_no" = $1', [coachNo]);
             return fallbackRows[0] || null;
         }
 
@@ -23,48 +14,36 @@ class CoachConfigModel {
 
         let trainNumber = null;
         if (coachInfo.train_id) {
-            const { data: trainRows, error: err2 } = await supabaseAdmin
-                .from('train_master')
-                .select('train_number')
-                .eq('train_id', coachInfo.train_id);
-            if (err2) throw err2;
+            const { rows: trainRows } = await db.query('SELECT "train_number" FROM "train_master" WHERE "train_id" = $1', [coachInfo.train_id]);
             trainNumber = trainRows[0]?.train_number || null;
         }
 
-        const { data: modules, error: err3 } = await supabaseAdmin
-            .from('master_module')
-            .select(`
-                module_id,
-                module_unique_id,
-                module_device_mapping!left(
-                    id,
-                    device_master!left(
-                        device_id,
-                        short_name,
-                        full_name,
-                        device_unique_id,
-                        is_active
-                    )
-                )
-            `)
-            .eq('coach_id', coachId);
+        const { rows: rawModules } = await db.query('SELECT "module_id", "module_unique_id" FROM "master_module" WHERE "coach_id" = $1', [coachId]);
 
-        if (err3) throw err3;
+        const modules = [];
+        for (const mod of rawModules || []) {
+            const { rows: mappings } = await db.query(`
+                SELECT mdm.id, dm.device_id, dm.short_name, dm.full_name, dm.device_unique_id, dm.is_active
+                FROM "module_device_mapping" mdm
+                LEFT JOIN "device_master" dm ON dm.device_id = mdm.device_id
+                WHERE mdm.module_id = $1
+            `, [mod.module_id]);
+            modules.push({ ...mod, module_device_mapping: mappings });
+        }
 
         const rows = [];
         for (const mod of modules || []) {
             for (const mapping of mod.module_device_mapping || []) {
-                const dev = mapping?.device_master;
                 rows.push({
                     coach_id: coachInfo.coach_id,
                     coach_unique_id: coachInfo.coach_unique_id,
                     coach_display_id: coachInfo.coach_display_id,
                     train_number: trainNumber,
-                    device_id: dev?.device_id || null,
-                    short_name: dev?.short_name || null,
-                    full_name: dev?.full_name || null,
-                    device_unique_id: dev?.device_unique_id || null,
-                    is_active: dev?.is_active || null,
+                    device_id: mapping?.device_id || null,
+                    short_name: mapping?.short_name || null,
+                    full_name: mapping?.full_name || null,
+                    device_unique_id: mapping?.device_unique_id || null,
+                    is_active: mapping?.is_active || null,
                     module_id: mod.module_id,
                     module_unique_id: mod.module_unique_id,
                     module_device_mapping_id: mapping?.id || null

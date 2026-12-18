@@ -1,121 +1,92 @@
-const supabaseAdmin = require("../config/supabaseAdmin");
-const { dualInsert } = require("../config/dualWrite");
+const db = require("../config/rdsDb");
 
 class PressureModel {
     async saveDynamicLog(data) {
-        try {
-            const inserted = await dualInsert('pressure_logs', [data]);
-            if (!inserted || !inserted[0]) throw new Error("Insert returned no data");
-            return inserted[0].id;
-        } catch (err) {
-            console.error("Pressure Model Save Error:", err.message);
-            throw err;
-        }
+        const { data: inserted } = await db.insert('pressure_logs', data);
+        if (!inserted || !inserted[0]) throw new Error("Insert returned no data");
+        return inserted[0].id;
     }
 
     async getLatestData(deviceId = null, limit = 10000, authorizedCoaches = null, authorizedTrains = null) {
-        try {
-            let query = supabaseAdmin
-                .from('pressure_logs')
-                .select('*');
+        if (authorizedCoaches !== null && authorizedCoaches.length === 0) return [];
+        if (authorizedTrains !== null && authorizedTrains.length === 0) return [];
 
-            if (authorizedCoaches !== null && authorizedCoaches.length === 0) {
-                return [];
-            }
-            if (authorizedTrains !== null && authorizedTrains.length === 0) {
-                return [];
-            }
+        let where = [];
+        let params = [];
+        let idx = 1;
 
-            if (deviceId) {
-                query = query.eq('device_id', deviceId);
-            }
+        if (deviceId) { where.push(`"device_id" = $${idx++}`); params.push(deviceId); }
 
-            if (authorizedCoaches !== null && authorizedCoaches.length > 0) {
-                query = query.in('coach_number', authorizedCoaches);
-            }
-
-            if (authorizedTrains !== null && authorizedTrains.length > 0) {
-                query = query.in('train_number', authorizedTrains.map(String));
-            }
-
-            const { data, error } = await query
-                .order('timestamp', { ascending: false })
-                .limit(limit);
-
-            if (error) throw error;
-            return data;
-        } catch (err) {
-            console.error("Pressure Model Fetch Error:", err.message);
-            throw err;
+        if (authorizedCoaches !== null && authorizedCoaches.length > 0) {
+            const ph = authorizedCoaches.map(() => `$${idx++}`);
+            where.push(`"coach_number" IN (${ph.join(',')})`);
+            params.push(...authorizedCoaches);
         }
+
+        if (authorizedTrains !== null && authorizedTrains.length > 0) {
+            const trainStrs = authorizedTrains.map(String);
+            const ph = trainStrs.map(() => `$${idx++}`);
+            where.push(`"train_number" IN (${ph.join(',')})`);
+            params.push(...trainStrs);
+        }
+
+        const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+        params.push(limit);
+
+        const { rows } = await db.query(
+            `SELECT * FROM "pressure_logs" ${whereClause} ORDER BY "timestamp" DESC LIMIT $${idx}`, params
+        );
+        return rows || [];
     }
 
     async getDashboardStatus(authorizedCoaches = null, authorizedTrains = null) {
-        try {
-            const { data, error } = await supabaseAdmin
-                .rpc('get_latest_per_coach');
+        const { rows: data } = await db.query('SELECT * FROM get_latest_per_coach()');
+        let results = data || [];
 
-            if (error) throw error;
+        if (authorizedCoaches !== null && authorizedCoaches.length === 0) return [];
+        if (authorizedTrains !== null && authorizedTrains.length === 0) return [];
 
-            let results = data || [];
-
-            if (authorizedCoaches !== null && authorizedCoaches.length === 0) {
-                return [];
-            }
-            if (authorizedTrains !== null && authorizedTrains.length === 0) {
-                return [];
-            }
-
-            if (authorizedCoaches !== null && authorizedCoaches.length > 0) {
-                results = results.filter(r => authorizedCoaches.includes(r.coach_number));
-            }
-
-            if (authorizedTrains !== null && authorizedTrains.length > 0) {
-                const allowed = new Set(authorizedTrains.map(String));
-                results = results.filter(r => r.train_number != null && allowed.has(String(r.train_number)));
-            }
-
-            return results;
-        } catch (err) {
-            console.error("Pressure Dashboard Model Error:", err.message);
-            throw err;
+        if (authorizedCoaches !== null && authorizedCoaches.length > 0) {
+            results = results.filter(r => authorizedCoaches.includes(r.coach_number));
         }
+        if (authorizedTrains !== null && authorizedTrains.length > 0) {
+            const allowed = new Set(authorizedTrains.map(String));
+            results = results.filter(r => r.train_number != null && allowed.has(String(r.train_number)));
+        }
+
+        return results;
     }
 
     async getFilteredHistory(filters) {
         const { coachNumber, startDate, endDate, limit = 10, offset = 0 } = filters;
 
-        try {
-            let query = supabaseAdmin
-                .from('pressure_logs')
-                .select('*', { count: 'exact' });
+        let where = [];
+        let params = [];
+        let idx = 1;
 
-            if (coachNumber) {
-                query = query.eq('coach_number', coachNumber);
-            }
-
-            if (startDate && endDate) {
-                query = query
-                    .gte('timestamp', `${startDate} 00:00:00`)
-                    .lte('timestamp', `${endDate} 23:59:59`);
-            } else if (startDate) {
-                query = query.gte('timestamp', `${startDate} 00:00:00`);
-            }
-
-            const { data, count, error } = await query
-                .order('timestamp', { ascending: false })
-                .range(parseInt(offset), parseInt(offset) + parseInt(limit) - 1);
-
-            if (error) throw error;
-
-            return {
-                data,
-                total: count || 0
-            };
-        } catch (err) {
-            console.error("Pressure History Filter Error:", err.message);
-            throw err;
+        if (coachNumber) { where.push(`"coach_number" = $${idx++}`); params.push(coachNumber); }
+        if (startDate && endDate) {
+            where.push(`"timestamp" >= $${idx++}`); params.push(`${startDate} 00:00:00`);
+            where.push(`"timestamp" <= $${idx++}`); params.push(`${endDate} 23:59:59`);
+        } else if (startDate) {
+            where.push(`"timestamp" >= $${idx++}`); params.push(`${startDate} 00:00:00`);
         }
+
+        const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+        const countRes = await db.query(`SELECT COUNT(*)::int AS total FROM "pressure_logs" ${whereClause}`, params);
+        const total = countRes.rows[0] ? countRes.rows[0].total : 0;
+
+        const lim = parseInt(limit);
+        const off = parseInt(offset);
+        params.push(lim);
+        params.push(off);
+
+        const { rows } = await db.query(
+            `SELECT * FROM "pressure_logs" ${whereClause} ORDER BY "timestamp" DESC LIMIT $${idx++} OFFSET $${idx++}`, params
+        );
+
+        return { data: rows || [], total };
     }
 }
 

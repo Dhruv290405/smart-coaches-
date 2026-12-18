@@ -1,6 +1,5 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
-const { toMySQLDatetime } = require('../middleware/datetime');
 const BaseModel = require('./base.model');
+const db = require('../config/rdsDb');
 
 class StationModel extends BaseModel {
     constructor() {
@@ -8,11 +7,7 @@ class StationModel extends BaseModel {
     }
 
     async getAllStations() {
-        const { data: rows, error } = await supabaseAdmin
-            .from('stations')
-            .select('*')
-            .eq('is_station', 1);
-        if (error) throw error;
+        const { rows } = await db.query('SELECT * FROM "stations" WHERE "is_station" = 1');
         return rows;
     }
 }

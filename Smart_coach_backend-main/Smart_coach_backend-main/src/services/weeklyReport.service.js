@@ -1,6 +1,6 @@
 const ExcelJS = require('exceljs');
 const PDFDocument = require('pdfkit');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const supabaseOld = require('../config/supabaseOld');
 const supabaseAcp = require('../config/supabaseAcp');
 const rbac = require('../utils/rbac');
@@ -181,10 +181,18 @@ function maxAxleTemperature(row) {
 
 async function getLocationScope(location) {
   const rows = [];
-  for (const client of [supabaseAdmin, supabaseOld]) {
-    if (!client) continue;
+  // RDS (was supabaseAdmin)
+  try {
+    const { data } = await db.query(
+      `SELECT device_id, coach_no, "Train_no", technical_id, "Actual_id" FROM coaches_railway WHERE LOWER("Location") = LOWER($1)`,
+      [location]
+    );
+    if (data) rows.push(...data);
+  } catch (_) {}
+  // supabaseOld (Project 2)
+  if (supabaseOld) {
     try {
-      const { data, error } = await client
+      const { data, error } = await supabaseOld
         .from('coaches_railway')
         .select('device_id,coach_no,Train_no,technical_id,Actual_id')
         .ilike('Location', location);
@@ -234,18 +242,16 @@ function getExcludedEmails() {
 }
 
 async function getReportLocations() {
-  const { data, error } = await supabaseAdmin
-    .from('user_master')
-    .select(`
-      user_id, email, first_name, role_id,
-      division_master!left(name),
-      region_master!left(name),
-      zone_master!left(name)
-    `)
-    .ilike('approval_status', 'approved')
-    .in('role_id', getConfiguredRoleIds());
-
-  if (error) throw error;
+  const roleIds = getConfiguredRoleIds();
+  const { rows: data } = await db.query(`
+    SELECT u.user_id, u.email, u.first_name, u.role_id,
+           d.name AS division_name, r.name AS region_name, z.name AS zone_name
+    FROM user_master u
+    LEFT JOIN division_master d ON d.division_id = u.division_id
+    LEFT JOIN region_master r ON r.region_id = u.region_id
+    LEFT JOIN zone_master z ON z.zone_id = u.zone_id
+    WHERE LOWER(u.approval_status) = 'approved' AND u.role_id = ANY($1)
+  `, [roleIds]);
 
   const excluded = getExcludedEmails();
   const grouped = new Map();
@@ -255,9 +261,9 @@ async function getReportLocations() {
     if (!email || !email.includes('@') || excluded.has(email)) continue;
 
     const location =
-      pickName(user.division_master) ||
-      pickName(user.region_master) ||
-      pickName(user.zone_master);
+      user.division_name ||
+      user.region_name ||
+      user.zone_name;
     if (!location) continue;
 
     const key = normalizeLocation(location);
@@ -398,21 +404,42 @@ async function buildHotAxleSection1(ctx) {
   });
 }
 
+async function rdsCount(table, whereClause, params = []) {
+  try {
+    const { data, error } = await db.query(`SELECT COUNT(*)::int AS cnt FROM ${table} WHERE ${whereClause}`, params);
+    if (error) throw error;
+    return { value: (data && data[0] ? data[0].cnt : 0), error: null };
+  } catch (err) {
+    return { value: 0, error: err.message };
+  }
+}
+
+async function rdsRows(table, columns, whereClause, params, orderCol, limit) {
+  try {
+    const cap = (limit == null || !Number.isFinite(Number(limit))) ? 100000 : Math.max(1, Number(limit));
+    const { data, error } = await db.query(
+      `SELECT ${columns} FROM ${table} WHERE ${whereClause} ORDER BY ${orderCol} DESC LIMIT $${params.length + 1}`,
+      [...params, cap]
+    );
+    if (error) throw error;
+    return { value: data || [], error: null };
+  } catch (err) {
+    return { value: [], error: err.message };
+  }
+}
+
 async function buildHotAxleSection2(ctx) {
-  const apply = (query) =>
-    query.gte('timestamp', ctx.period.startIso).lt('timestamp', ctx.period.endIso);
+  const where = `timestamp >= $1 AND timestamp < $2`;
+  const p = [ctx.period.startIso, ctx.period.endIso];
 
   const [total, critical, warning, sample] = await Promise.all([
-    safeCount(supabaseAdmin, 'hot_axle_logs', apply),
-    safeCount(supabaseAdmin, 'hot_axle_logs', (query) => apply(query).eq('alert_status', 'Critical')),
-    safeCount(supabaseAdmin, 'hot_axle_logs', (query) => apply(query).eq('alert_status', 'Warning')),
-    ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
-      supabaseAdmin,
+    rdsCount('hot_axle_logs', where, p),
+    rdsCount('hot_axle_logs', `${where} AND alert_status = 'Critical'`, p),
+    rdsCount('hot_axle_logs', `${where} AND alert_status = 'Warning'`, p),
+    ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : rdsRows(
       'hot_axle_logs',
       'timestamp,coach_number,device_id,train_no,alert_status,a11_temp,a12_temp,a21_temp,a22_temp,a31_temp,a32_temp,a41_temp,a42_temp',
-      apply,
-      'timestamp',
-      MAX_WEEKLY_ROWS
+      where, p, 'timestamp', MAX_WEEKLY_ROWS
     ),
   ]);
 
@@ -583,19 +610,16 @@ async function fetchOdourAlertCandidates(apply) {
 }
 
 async function buildBcPressure(ctx) {
-  const apply = (query) =>
-    query.gte('timestamp', ctx.period.startIso).lt('timestamp', ctx.period.endIso);
+  const where = `timestamp >= $1 AND timestamp < $2`;
+  const p = [ctx.period.startIso, ctx.period.endIso];
 
   const [total, faults, rows] = await Promise.all([
-    safeCount(supabaseAdmin, 'pressure_logs', apply),
-    safeCount(supabaseAdmin, 'pressure_logs', (query) => apply(query).not('brake_fault', 'is', null)),
-    safeRows(
-      supabaseAdmin,
+    rdsCount('pressure_logs', where, p),
+    rdsCount('pressure_logs', `${where} AND brake_fault IS NOT NULL`, p),
+    rdsRows(
       'pressure_logs',
-      'timestamp,coach_number,train_number,brake_status,brake_fault,brake_pressure as bp',
-      apply,
-      'timestamp',
-      5000
+      'timestamp, coach_number, train_number, brake_status, brake_fault, brake_pressure AS bp',
+      where, p, 'timestamp', 5000
     ),
   ]);
 

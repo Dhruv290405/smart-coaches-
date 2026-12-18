@@ -1,5 +1,5 @@
 const supabaseOld = require('../config/supabaseOld');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const { saveInAppNotificationForAllUsers, UNREGISTERED_LOCATION } = require('../utils/notificationService');
 
 const _notifiedFaults = new Map(); // deviceKey -> { fault_name, timestamp, notifiedAt }
@@ -27,14 +27,13 @@ async function refreshCoachCache() {
   const now = Date.now();
   if (now - _coachCacheLastUpdated < 10 * 60 * 1000 && _coachCache.size > 0) return;
   try {
-    for (const client of [supabaseAdmin, supabaseOld]) {
-      if (!client) continue;
-      const { data } = await client.from('coaches_railway').select('device_id, technical_id, coach_no, Train_no, Location');
-      if (data) {
-        data.forEach((c) => {
-          if (c.device_id) _coachCache.set(c.device_id, c);
-        });
-      }
+    // RDS (was supabaseAdmin)
+    const { data: rdsRows } = await db.query(`SELECT device_id, technical_id, coach_no, "Train_no", "Location" FROM coaches_railway`);
+    if (rdsRows) rdsRows.forEach((c) => { if (c.device_id) _coachCache.set(c.device_id, c); });
+    // Project 2 (supabaseOld) — still on Supabase
+    if (supabaseOld) {
+      const { data: oldRows } = await supabaseOld.from('coaches_railway').select('device_id, technical_id, coach_no, Train_no, Location');
+      if (oldRows) oldRows.forEach((c) => { if (c.device_id) _coachCache.set(c.device_id, c); });
     }
     _coachCacheLastUpdated = now;
   } catch (err) {

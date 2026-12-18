@@ -1,4 +1,4 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const BaseModel = require('./base.model');
 
 class MasterModel extends BaseModel {
@@ -7,57 +7,50 @@ class MasterModel extends BaseModel {
   }
 
   async getAllActive(filter = {}, orFilter = {}) {
-    let query = supabaseAdmin
-      .from(this.tableName)
-      .select('*');
-
-    query = query.eq('is_active', 1);
+    let where = ['"is_active" = 1'];
+    let params = [];
+    let idx = 1;
 
     for (const [key, value] of Object.entries(filter)) {
-      query = query.eq(key, value);
+      where.push(`"${key}" = $${idx++}`);
+      params.push(value);
     }
 
     if (Object.keys(orFilter).length > 0) {
-      const orConditions = Object.entries(orFilter).map(([key, value]) => `${key}.eq.${value}`);
-      query = query.or(orConditions.join(','));
+      const orParts = Object.entries(orFilter).map(([key, value]) => {
+        params.push(value);
+        return `"${key}" = $${idx++}`;
+      });
+      where.push(`(${orParts.join(' OR ')})`);
     }
 
-    query = query.order('name');
-
-    const { data: rows, error } = await query;
-    if (error) throw error;
+    const { rows } = await db.query(
+      `SELECT * FROM "${this.tableName}" WHERE ${where.join(' AND ')} ORDER BY "name"`, params
+    );
     return rows;
   }
 
   async getActiveCount(filter = {}) {
-    let query = supabaseAdmin
-      .from(this.tableName)
-      .select('*', { count: 'exact', head: true });
-
-    query = query.eq('is_active', 1);
+    let where = ['"is_active" = 1'];
+    let params = [];
+    let idx = 1;
 
     for (const [key, value] of Object.entries(filter)) {
-      query = query.eq(key, value);
+      where.push(`"${key}" = $${idx++}`);
+      params.push(value);
     }
 
-    const { count, error } = await query;
-    if (error) throw error;
-    return count;
+    const { rows } = await db.query(
+      `SELECT COUNT(*)::int AS count FROM "${this.tableName}" WHERE ${where.join(' AND ')}`, params
+    );
+    return rows[0] ? rows[0].count : 0;
   }
 
   async toggleStatus(id) {
-    const { data: current, error: fetchError } = await supabaseAdmin
-      .from(this.tableName)
-      .select('is_active')
-      .eq('id', id)
-      .single();
-    if (fetchError) throw fetchError;
+    const { rows } = await db.query(`SELECT "is_active" FROM "${this.tableName}" WHERE "id" = $1`, [id]);
+    if (!rows[0]) throw new Error('Not found');
 
-    const { error: updateError } = await supabaseAdmin
-      .from(this.tableName)
-      .update({ is_active: current.is_active === 1 ? 0 : 1 })
-      .eq('id', id);
-    if (updateError) throw updateError;
+    await db.query(`UPDATE "${this.tableName}" SET "is_active" = $1 WHERE "id" = $2`, [rows[0].is_active === 1 ? 0 : 1, id]);
     return true;
   }
 }

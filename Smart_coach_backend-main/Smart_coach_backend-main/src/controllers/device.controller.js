@@ -3,7 +3,7 @@ const { successResponse, errorResponse } = require('../utils/response');
 const deviceModel = require('../models/device.model');
 const masterModuleModel = require('../models/master-module.model');
 const deviceTypeModel = require('../models/master.model').deviceTypeModel;
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const rbac = require('../utils/rbac');
 const { toMySQLDatetime } = require('../middleware/datetime');
 
@@ -18,36 +18,28 @@ const deviceController = {
         search
       } = req.query;
 
-      let query = supabaseAdmin.from('device_master').select('*');
-
+      const params = [];
+      const conditions = [];
       let moduleDeviceIds = null;
+
       if (master_module_id) {
-        const { data: mappings, error: mapError } = await supabaseAdmin
-          .from('module_device_mapping')
-          .select('device_id')
-          .eq('module_id', master_module_id);
-        if (mapError) throw mapError;
+        const { rows: mappings } = await db.query('SELECT "device_id" FROM "module_device_mapping" WHERE "module_id" = $1', [master_module_id]);
         moduleDeviceIds = [...new Set((mappings || []).map(m => m.device_id).filter(Boolean))];
-        if (moduleDeviceIds.length === 0) {
-          return successResponse(res, 'Devices retrieved successfully', []);
-        }
-        query = query.in('device_id', moduleDeviceIds);
+        if (moduleDeviceIds.length === 0) return successResponse(res, 'Devices retrieved successfully', []);
+        const ph = moduleDeviceIds.map(id => { params.push(id); return `$${params.length}`; });
+        conditions.push(`"device_id" IN (${ph.join(',')})`);
       }
-
-      if (device_type_id) {
-        query = query.eq('device_type_id', device_type_id);
-      }
-
-      if (status) {
-        query = query.eq('status', status);
-      }
-
+      if (device_type_id) { params.push(device_type_id); conditions.push(`"device_type_id" = $${params.length}`); }
+      if (status) { params.push(status); conditions.push(`"status" = $${params.length}`); }
       if (search) {
-        query = query.or(`name.ilike.%${search}%,serial_number.ilike.%${search}%,mac_address.ilike.%${search}%`);
+        const term = `%${search}%`;
+        params.push(term, term, term);
+        conditions.push(`("name" ILIKE $${params.length - 2} OR "serial_number" ILIKE $${params.length - 1} OR "mac_address" ILIKE $${params.length})`);
       }
 
-      const { data: devices, error } = await query;
-      if (error) throw error;
+      let sql = 'SELECT * FROM "device_master"';
+      if (conditions.length) sql += ` WHERE ${conditions.join(' AND ')}`;
+      const { rows: devices } = await db.query(sql, params);
 
       const moduleIds = [...new Set([
         ...(moduleDeviceIds ? [master_module_id] : []),
@@ -57,27 +49,28 @@ const deviceController = {
 
       let mmMap = {};
       if (moduleIds.length > 0) {
-        const { data: mods } = await supabaseAdmin.from('master_module').select('*').in('module_id', moduleIds);
+        const ph = moduleIds.map((_, i) => `$${i + 1}`);
+        const { rows: mods } = await db.query(`SELECT * FROM "master_module" WHERE "module_id" IN (${ph.join(',')})`, moduleIds);
         for (const m of mods || []) mmMap[m.module_id] = m;
       }
-
       let userMap = {};
       if (userIds.length > 0) {
-        const { data: users } = await supabaseAdmin.from('user_master').select('user_id, first_name').in('user_id', userIds);
+        const ph = userIds.map((_, i) => `$${i + 1}`);
+        const { rows: users } = await db.query(`SELECT "user_id", "first_name" FROM "user_master" WHERE "user_id" IN (${ph.join(',')})`, userIds);
         for (const u of users || []) userMap[u.user_id] = u.first_name;
       }
-
       const coachIds = [...new Set(Object.values(mmMap).map(m => m.coach_id).filter(Boolean))];
       let coachMap = {};
       if (coachIds.length > 0) {
-        const { data: coaches } = await supabaseAdmin.from('coach_master').select('*').in('coach_id', coachIds);
+        const ph = coachIds.map((_, i) => `$${i + 1}`);
+        const { rows: coaches } = await db.query(`SELECT * FROM "coach_master" WHERE "coach_id" IN (${ph.join(',')})`, coachIds);
         for (const c of coaches || []) coachMap[c.coach_id] = c;
       }
-
       const trainIds = [...new Set(Object.values(coachMap).map(c => c.train_id).filter(Boolean))];
       let trainMap = {};
       if (trainIds.length > 0) {
-        const { data: trains } = await supabaseAdmin.from('train_master').select('train_id, train_number, train_name, region_id, origination_region_id').in('train_id', trainIds);
+        const ph = trainIds.map((_, i) => `$${i + 1}`);
+        const { rows: trains } = await db.query(`SELECT "train_id", "train_number", "train_name", "region_id", "origination_region_id" FROM "train_master" WHERE "train_id" IN (${ph.join(',')})`, trainIds);
         for (const t of trains || []) trainMap[t.train_id] = t;
       }
 
@@ -182,13 +175,7 @@ const deviceController = {
         no_of_sensors
       } = req.body;
 
-      const { data: existing, error: checkErr } = await supabaseAdmin
-        .from('device_master')
-        .select('device_id')
-        .eq('device_unique_id', device_unique_id)
-        .limit(1);
-
-      if (checkErr) throw checkErr;
+      const { rows: existing } = await db.query('SELECT "device_id" FROM "device_master" WHERE "device_unique_id" = $1 LIMIT 1', [device_unique_id]);
 
       if (existing && existing.length > 0) {
         return res.status(409).json({
@@ -199,24 +186,19 @@ const deviceController = {
 
       const created_at = toMySQLDatetime();
 
-      const { data: result, error: insertErr } = await supabaseAdmin
-        .from('device_master')
-        .insert([{
-          device_unique_id,
-          data_type: data_type ?? null,
-          time_unit,
-          description: description || null,
-          created_by,
-          created_at,
-          is_active,
-          frequency_secs: frequency_secs ?? null,
-          full_name,
-          short_name,
-          no_of_sensors
-        }])
-        .select();
-
-      if (insertErr) throw insertErr;
+      const { data: result } = await db.insert('device_master', {
+        device_unique_id,
+        data_type: data_type ?? null,
+        time_unit,
+        description: description || null,
+        created_by,
+        created_at,
+        is_active,
+        frequency_secs: frequency_secs ?? null,
+        full_name,
+        short_name,
+        no_of_sensors
+      });
 
       const finalData = {
         device_unique_id,
@@ -325,56 +307,25 @@ const deviceController = {
         no_of_sensors
       } = req.body;
 
-      const { data: existingDevice, error: existErr } = await supabaseAdmin
-        .from('device_master')
-        .select('*')
-        .eq('device_id', device_id);
-
-      if (existErr) throw existErr;
+      const { rows: existingDevice } = await db.query('SELECT * FROM "device_master" WHERE "device_id" = $1', [device_id]);
 
       if (!existingDevice || existingDevice.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: 'Device not found'
-        });
+        return res.status(404).json({ success: false, message: 'Device not found' });
       }
 
-      const { data: conflict, error: conflictErr } = await supabaseAdmin
-        .from('device_master')
-        .select('device_id')
-        .eq('device_unique_id', device_unique_id)
-        .neq('device_id', device_id)
-        .limit(1);
-
-      if (conflictErr) throw conflictErr;
+      const { rows: conflict } = await db.query('SELECT "device_id" FROM "device_master" WHERE "device_unique_id" = $1 AND "device_id" != $2 LIMIT 1', [device_unique_id, device_id]);
 
       if (conflict && conflict.length > 0) {
-        return res.status(409).json({
-          success: false,
-          message: 'Another device with this unique ID already exists.'
-        });
+        return res.status(409).json({ success: false, message: 'Another device with this unique ID already exists.' });
       }
 
       const updated_at = toMySQLDatetime();
 
-      const { error: updateErr } = await supabaseAdmin
-        .from('device_master')
-        .update({
-          device_unique_id,
-          data_type,
-          time_unit,
-          description: description || null,
-          updated_by,
-          updated_at,
-          is_active,
-          frequency_secs: frequency_secs ?? null,
-          full_name,
-          short_name,
-          no_of_sensors
-        })
-        .eq('device_id', device_id);
-
-      if (updateErr) throw updateErr;
+      await db.update('device_master', {
+        device_unique_id, data_type, time_unit,
+        description: description || null, updated_by, updated_at, is_active,
+        frequency_secs: frequency_secs ?? null, full_name, short_name, no_of_sensors
+      }, { device_id });
 
       const responseData = {
         device_id,

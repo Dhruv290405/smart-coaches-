@@ -3,7 +3,7 @@ const userModel = require('../models/user.model');
 const { successResponse, errorResponse } = require('../utils/response');
 const roleModel = require('../models/role.model.js');
 const emailOtpService = require('../utils/emailOtpService');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const { invalidateUserCache } = require('../middleware/auth.middleware');
 
 
@@ -284,11 +284,9 @@ const authController = {
         pan_card_no: null,
         aadhar_no: null,
       });
-      const { error: fcmError } = await supabaseAdmin
-        .from('user_fcm_tokens')
-        .delete()
-        .eq('user_id', userId);
-      if (fcmError) {
+      try {
+        await db.query('DELETE FROM "user_fcm_tokens" WHERE "user_id" = $1', [userId]);
+      } catch (fcmError) {
         console.warn('FCM cleanup during account deletion failed:', fcmError.message);
       }
       invalidateUserCache(userId);

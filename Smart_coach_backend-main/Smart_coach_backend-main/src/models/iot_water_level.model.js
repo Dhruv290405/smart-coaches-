@@ -1,53 +1,33 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 async function insertIoTData({ sensor_id, water_level, timestamp }) {
-  const { data: inserted, error } = await supabaseAdmin
-    .from('iot_water_level')
-    .insert([{ sensor_id, water_level, timestamp }])
-    .select();
-
-  if (error) throw error;
-
+  const { rows } = await db.query(
+    'INSERT INTO "iot_water_level" ("sensor_id", "water_level", "timestamp") VALUES ($1, $2, $3) RETURNING *',
+    [sensor_id, water_level, timestamp]
+  );
   console.log('Inserting IoT data:', { sensor_id, water_level, timestamp });
-
-  return {
-    id: inserted[0].id,
-    sensor_id,
-    water_level,
-    timestamp
-  };
+  return { id: rows[0].id, sensor_id, water_level, timestamp };
 }
 
 async function findRulesForSensor(sensor_id) {
-  const { data, error } = await supabaseAdmin
-    .from('sensor_config')
-    .select('rule_id')
-    .eq('sensor_id', sensor_id);
-
-  if (error) throw error;
-  return data;
+  const { rows } = await db.query('SELECT "rule_id" FROM "sensor_config" WHERE "sensor_id" = $1', [sensor_id]);
+  return rows;
 }
 
 async function getConditionsForRule(rule_id) {
-  const { data, error } = await supabaseAdmin
-    .from('rule_condition_master')
-    .select('condition_id, rule_id, connector, alert_type_id')
-    .eq('rule_id', rule_id);
-
-  if (error) throw error;
-  return data;
+  const { rows } = await db.query(
+    'SELECT "condition_id", "rule_id", "connector", "alert_type_id" FROM "rule_condition_master" WHERE "rule_id" = $1',
+    [rule_id]
+  );
+  return rows;
 }
 
 async function getSubConditionsForCondition(condition_id) {
-  const { data, error } = await supabaseAdmin
-    .from('rule_sub_condition')
-    .select('sub_condition_id, condition_id, operator, threshold_value, sort_order')
-    .eq('condition_id', condition_id)
-    .order('sort_order', { ascending: true });
-
-  if (error) throw error;
-
-  return data.map(r => ({
+  const { rows } = await db.query(
+    'SELECT "sub_condition_id", "condition_id", "operator", "threshold_value", "sort_order" FROM "rule_sub_condition" WHERE "condition_id" = $1 ORDER BY "sort_order" ASC',
+    [condition_id]
+  );
+  return rows.map(r => ({
     sub_condition_id: r.sub_condition_id,
     condition_id: r.condition_id,
     operator: (r.operator || '').toString().toUpperCase(),
@@ -57,37 +37,26 @@ async function getSubConditionsForCondition(condition_id) {
 }
 
 async function getWaterLevelData(sensor_id) {
-  const { data, error } = await supabaseAdmin
-    .from('iot_water_level')
-    .select('*')
-    .eq('sensor_id', sensor_id)
-    .order('timestamp', { ascending: false })
-    .limit(1);
-
-  if (error) throw error;
-  return data.length > 0 ? data[0] : null;
+  const { rows } = await db.query(
+    'SELECT * FROM "iot_water_level" WHERE "sensor_id" = $1 ORDER BY "timestamp" DESC LIMIT 1',
+    [sensor_id]
+  );
+  return rows.length > 0 ? rows[0] : null;
 }
 
 async function getWaterLevelDataForCoach(coach_id) {
-  const { data: sensors, error: sensorError } = await supabaseAdmin
-    .from('sensor_config')
-    .select('sensor_id')
-    .eq('coach_id', coach_id)
-    .eq('sensor_type_id', 5);
-
-  if (sensorError) throw sensorError;
+  const { rows: sensors } = await db.query(
+    'SELECT "sensor_id" FROM "sensor_config" WHERE "coach_id" = $1 AND "sensor_type_id" = 5',
+    [coach_id]
+  );
   if (!sensors || sensors.length === 0) return null;
-
   const sensorIds = sensors.map(s => s.sensor_id);
-
-  const { data, error } = await supabaseAdmin
-    .from('iot_water_level')
-    .select('*')
-    .in('sensor_id', sensorIds)
-    .order('timestamp', { ascending: false });
-
-  if (error) throw error;
-  return data.length > 0 ? data : null;
+  const ph = sensorIds.map((_, i) => `$${i + 1}`);
+  const { rows } = await db.query(
+    `SELECT * FROM "iot_water_level" WHERE "sensor_id" IN (${ph.join(', ')}) ORDER BY "timestamp" DESC`,
+    sensorIds
+  );
+  return rows.length > 0 ? rows : null;
 }
 
 module.exports = {

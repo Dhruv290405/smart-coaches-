@@ -1,5 +1,5 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
 const BaseModel = require('./base.model');
+const db = require('../config/rdsDb');
 
 class RolesModel extends BaseModel {
   constructor() {
@@ -7,13 +7,9 @@ class RolesModel extends BaseModel {
   }
 
   async getAllRoles() {
-    const { data: rows, error } = await supabaseAdmin
-        .from('role_master')
-        .select('role_id, name')
-        .eq('is_active', 1);
-    if (error) throw error;
+    const { rows } = await db.query('SELECT "role_id", "name" FROM "role_master" WHERE "is_active" = 1');
     return rows;
-}
+  }
 
   async getDefaultList(zoneId, divisionId, regionIds, trainIds) {
     let roleIdsToFetch = [];
@@ -45,22 +41,13 @@ class RolesModel extends BaseModel {
     console.log('Role IDs to fetch:', roleIdsToFetch);
     if (roleIdsToFetch.length === 0) return [];
 
-    const { data: rows, error } = await supabaseAdmin
-      .from('role_master')
-      .select('*')
-      .in('role_id', roleIdsToFetch);
-    if (error) throw error;
-
+    const ph = roleIdsToFetch.map((_, i) => `$${i + 1}`);
+    const { rows } = await db.query(`SELECT * FROM "role_master" WHERE "role_id" IN (${ph.join(',')})`, roleIdsToFetch);
     return rows;
   }
 
   async getAllRolesExcludingSuperAdmin() {
-    const { data: rows, error } = await supabaseAdmin
-      .from('role_master')
-      .select('role_id, name')
-      .eq('is_active', 1)
-      .neq('role_id', 1);
-    if (error) throw error;
+    const { rows } = await db.query('SELECT "role_id", "name" FROM "role_master" WHERE "is_active" = 1 AND "role_id" != 1');
     return rows;
   }
 }

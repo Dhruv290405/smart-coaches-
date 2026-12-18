@@ -1,7 +1,7 @@
 const BaseModel = require('./base.model');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 class UserModel extends BaseModel {
   constructor() {
@@ -15,53 +15,42 @@ class UserModel extends BaseModel {
     const regionForUser = Array.isArray(userData.region_id) && userData.region_id.length > 0
       ? userData.region_id[0] : (userData.region_id || null);
 
-    const { data: user, error } = await supabaseAdmin
-      .from('user_master')
-      .insert({
-        first_name: userData.first_name,
-        last_name: userData.last_name || null,
-        email: userData.email,
-        password_hash: hashedPassword,
-        mobile_number: userData.mobile_number,
-        gender: userData.gender || null,
-        organisation_type: userData.organisation_type,
-        organisation_name: userData.organisation_name || null,
-        zone_id: userData.zone_id,
-        division_id: userData.division_id,
-        role_id: userData.role_id,
-        region_id: regionForUser,
-        status: userData.status || 'Inactive',
-        approval_status: userData.approval_status || 'Pending',
-        created_date: new Date(),
-        employee_id: userData.employee_id || null,
-        pan_card_no: userData.pan_card_no || null,
-        aadhar_no: userData.aadhar_no || null,
-        company_id: userData.company_id || null
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-
+    const insertData = {
+      first_name: userData.first_name,
+      last_name: userData.last_name || null,
+      email: userData.email,
+      password_hash: hashedPassword,
+      mobile_number: userData.mobile_number,
+      gender: userData.gender || null,
+      organisation_type: userData.organisation_type,
+      organisation_name: userData.organisation_name || null,
+      zone_id: userData.zone_id,
+      division_id: userData.division_id,
+      role_id: userData.role_id,
+      region_id: regionForUser,
+      status: userData.status || 'Inactive',
+      approval_status: userData.approval_status || 'Pending',
+      created_date: new Date(),
+      employee_id: userData.employee_id || null,
+      pan_card_no: userData.pan_card_no || null,
+      aadhar_no: userData.aadhar_no || null,
+      company_id: userData.company_id || null
+    };
+    const { data: inserted } = await db.insert('user_master', insertData);
+    const user = inserted[0];
     const userId = user.user_id;
 
     if (userData.region_id && Array.isArray(userData.region_id) && userData.region_id.length > 0) {
       const regionValues = userData.region_id.map(rid => ({ user_id: userId, region_id: rid }));
-      const { error: regionError } = await supabaseAdmin
-        .from('user_region_mapping')
-        .insert(regionValues);
-      if (regionError) {
-        console.error("Failed to insert region mapping, continuing:", regionError.message);
+      try { await db.insert('user_region_mapping', regionValues); } catch (e) {
+        console.error("Failed to insert region mapping, continuing:", e.message);
       }
     }
 
     if (userData.train_ids && Array.isArray(userData.train_ids) && userData.train_ids.length > 0) {
       const trainValues = userData.train_ids.map(id => ({ user_id: userId, train_id: id }));
-      const { error: trainError } = await supabaseAdmin
-        .from('user_train_mapping')
-        .insert(trainValues);
-      if (trainError) {
-        console.error("Failed to insert train mapping, continuing:", trainError.message);
+      try { await db.insert('user_train_mapping', trainValues); } catch (e) {
+        console.error("Failed to insert train mapping, continuing:", e.message);
       }
     }
 
@@ -70,28 +59,16 @@ class UserModel extends BaseModel {
   }
 
   async findByEmail(email) {
-    const { data: user, error } = await supabaseAdmin
-      .from('user_master')
-      .select('*')
-      .eq('email', email)
-      .maybeSingle();
-    if (error) throw error;
-    return user || null;
+    const { rows } = await db.query('SELECT * FROM "user_master" WHERE "email" = $1 LIMIT 1', [email]);
+    return rows[0] || null;
   }
 
-  // Login accepts either an email or a 10-digit mobile number - look up by whichever was given.
   async findByEmailOrMobile(identifier) {
     const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
     const column = isEmail ? 'email' : 'mobile_number';
     const value = isEmail ? identifier : String(identifier).replace(/[\s\-+]/g, '');
-
-    const { data: user, error } = await supabaseAdmin
-      .from('user_master')
-      .select('*')
-      .eq(column, value)
-      .maybeSingle();
-    if (error) throw error;
-    return user || null;
+    const { rows } = await db.query(`SELECT * FROM "user_master" WHERE "${column}" = $1 LIMIT 1`, [value]);
+    return rows[0] || null;
   }
 
   async validatePassword(user, password) {
@@ -121,88 +98,62 @@ class UserModel extends BaseModel {
 
     const isTester = String(currentUser.email || '').trim().toLowerCase() === 'tester@example.com';
 
-    let query = supabaseAdmin
-      .from('user_master')
-      .select(`
-        user_id,
-        first_name,
-        last_name,
-        email,
-        mobile_number,
-        organisation_type,
-        created_date,
-        employee_id,
-        zone_id,
-        division_id,
-        pan_card_no,
-        aadhar_no,
-        role_id,
-        approval_status,
-        role_master!inner(name),
-        zone_master!left(name),
-        division_master!left(name),
-        region_master!left(name)
-      `);
+    const params = [];
+    const conditions = [`u."approval_status" != 'Deleted'`];
 
     if (!isTester) {
-      query = query.gt('role_id', currentUser.role_id);
+      params.push(currentUser.role_id);
+      conditions.push(`u."role_id" > $${params.length}`);
     }
-    query = query.neq('approval_status', 'Deleted');
 
-    if (isTester) {
-      // Tester login has full visibility across all users.
-    } else {
+    if (!isTester) {
       switch (currentUser.role_id) {
         case 1:
         case 2: {
-          // Master / Super Admin only manage users inside their own zone.
           if (!currentUser.zone_id) return [];
-          query = query.eq('zone_id', currentUser.zone_id);
+          params.push(currentUser.zone_id);
+          conditions.push(`u."zone_id" = $${params.length}`);
           break;
         }
         case 3: {
-          const orParts = [`and(role_id.eq.4,zone_id.eq.${currentUser.zone_id})`];
-          const { data: divisions } = await supabaseAdmin
-            .from('division_master')
-            .select('division_id')
-            .eq('zone_id', currentUser.zone_id);
-          const divisionIds = (divisions || []).map(d => d.division_id);
+          const { rows: divisions } = await db.query('SELECT "division_id" FROM "division_master" WHERE "zone_id" = $1', [currentUser.zone_id]);
+          const divisionIds = divisions.map(d => d.division_id);
+          const orParts = [];
+          params.push(currentUser.zone_id);
+          orParts.push(`(u."role_id" = 4 AND u."zone_id" = $${params.length})`);
           if (divisionIds.length > 0) {
-            const { data: regions } = await supabaseAdmin
-              .from('region_master')
-              .select('region_id')
-              .in('division_id', divisionIds);
-            const regionIds = (regions || []).map(r => r.region_id);
-            orParts.push(`and(role_id.in.(5,6),division_id.in.(${divisionIds.join(',')}))`);
+            const divPlaceholders = divisionIds.map(id => { params.push(id); return `$${params.length}`; });
+            orParts.push(`(u."role_id" IN (5,6) AND u."division_id" IN (${divPlaceholders.join(',')}))`);
+            const { rows: regions } = await db.query(`SELECT "region_id" FROM "region_master" WHERE "division_id" IN (${divPlaceholders.join(',')})`, divisionIds);
+            const regionIds = regions.map(r => r.region_id);
             if (regionIds.length > 0) {
-              orParts.push(`and(role_id.eq.7,region_id.in.(${regionIds.join(',')}))`);
+              const regPlaceholders = regionIds.map(id => { params.push(id); return `$${params.length}`; });
+              orParts.push(`(u."role_id" = 7 AND u."region_id" IN (${regPlaceholders.join(',')}))`);
             }
           }
-          query = query.or(orParts.join(','));
+          conditions.push(`(${orParts.join(' OR ')})`);
           break;
         }
         case 4: {
-          const orParts = [`and(role_id.in.(5,6),division_id.eq.${currentUser.division_id})`];
-          const { data: regions } = await supabaseAdmin
-            .from('region_master')
-            .select('region_id')
-            .eq('division_id', currentUser.division_id);
-          const regionIds = (regions || []).map(r => r.region_id);
+          const orParts = [];
+          params.push(currentUser.division_id);
+          orParts.push(`(u."role_id" IN (5,6) AND u."division_id" = $${params.length})`);
+          const { rows: regions } = await db.query('SELECT "region_id" FROM "region_master" WHERE "division_id" = $1', [currentUser.division_id]);
+          const regionIds = regions.map(r => r.region_id);
           if (regionIds.length > 0) {
-            orParts.push(`and(role_id.eq.7,region_id.in.(${regionIds.join(',')}))`);
+            const regPlaceholders = regionIds.map(id => { params.push(id); return `$${params.length}`; });
+            orParts.push(`(u."role_id" = 7 AND u."region_id" IN (${regPlaceholders.join(',')}))`);
           }
-          query = query.or(orParts.join(','));
+          conditions.push(`(${orParts.join(' OR ')})`);
           break;
         }
         case 5: {
-          query = query.eq('role_id', 7);
-          const { data: regions } = await supabaseAdmin
-            .from('region_master')
-            .select('region_id')
-            .eq('division_id', currentUser.division_id);
-          const regionIds = (regions || []).map(r => r.region_id);
+          conditions.push(`u."role_id" = 7`);
+          const { rows: regions } = await db.query('SELECT "region_id" FROM "region_master" WHERE "division_id" = $1', [currentUser.division_id]);
+          const regionIds = regions.map(r => r.region_id);
           if (regionIds.length > 0) {
-            query = query.in('region_id', regionIds);
+            const regPlaceholders = regionIds.map(id => { params.push(id); return `$${params.length}`; });
+            conditions.push(`u."region_id" IN (${regPlaceholders.join(',')})`);
           }
           break;
         }
@@ -213,32 +164,48 @@ class UserModel extends BaseModel {
 
     if (filters.status) {
       const statuses = Array.isArray(filters.status) ? filters.status : [filters.status];
-      query = query.in('approval_status', statuses);
+      const ph = statuses.map(s => { params.push(s); return `$${params.length}`; });
+      conditions.push(`u."approval_status" IN (${ph.join(',')})`);
     }
-
     if (filters.organisation_type) {
       const orgTypes = Array.isArray(filters.organisation_type) ? filters.organisation_type : [filters.organisation_type];
-      query = query.in('organisation_type', orgTypes);
+      const ph = orgTypes.map(o => { params.push(o); return `$${params.length}`; });
+      conditions.push(`u."organisation_type" IN (${ph.join(',')})`);
     }
-
     if (filters.from_date) {
-      query = query.gte('created_date', filters.from_date);
+      params.push(filters.from_date);
+      conditions.push(`u."created_date" >= $${params.length}`);
     }
-
     if (filters.to_date) {
-      query = query.lte('created_date', filters.to_date);
+      params.push(filters.to_date);
+      conditions.push(`u."created_date" <= $${params.length}`);
     }
 
-    const { data: rows, error } = await query;
-    if (error) throw error;
-
+    const sql = `
+      SELECT u.user_id, u.first_name, u.last_name, u.email, u.mobile_number,
+             u.organisation_type, u.created_date, u.employee_id, u.zone_id,
+             u.division_id, u.pan_card_no, u.aadhar_no, u.role_id, u.approval_status,
+             u.region_id,
+             ro.name AS role_name,
+             z.name AS zone_name,
+             d.name AS division_name,
+             r.name AS region_name
+      FROM "user_master" u
+      INNER JOIN "role_master" ro ON ro.role_id = u.role_id
+      LEFT JOIN "zone_master" z ON z.zone_id = u.zone_id
+      LEFT JOIN "division_master" d ON d.division_id = u.division_id
+      LEFT JOIN "region_master" r ON r.region_id = u.region_id
+      WHERE ${conditions.join(' AND ')}
+    `;
+    const { rows } = await db.query(sql, params);
     if (!rows || rows.length === 0) return [];
 
     const userIds = rows.map(r => r.user_id);
-    const { data: allMappings } = await supabaseAdmin
-      .from('user_region_mapping')
-      .select('user_id, region_id')
-      .in('user_id', userIds);
+    const uidPlaceholders = userIds.map((_, i) => `$${i + 1}`);
+    const { rows: allMappings } = await db.query(
+      `SELECT "user_id", "region_id" FROM "user_region_mapping" WHERE "user_id" IN (${uidPlaceholders.join(',')})`,
+      userIds
+    );
 
     const mappingsByUser = {};
     for (const m of allMappings || []) {
@@ -249,13 +216,12 @@ class UserModel extends BaseModel {
     const allRegionIds = [...new Set((allMappings || []).map(m => m.region_id).concat(rows.filter(r => r.region_id).map(r => r.region_id)))];
     const regionNameMap = {};
     if (allRegionIds.length > 0) {
-      const { data: regionData } = await supabaseAdmin
-        .from('region_master')
-        .select('region_id, name')
-        .in('region_id', allRegionIds);
-      for (const r of regionData || []) {
-        regionNameMap[r.region_id] = r.name;
-      }
+      const rph = allRegionIds.map((_, i) => `$${i + 1}`);
+      const { rows: regionData } = await db.query(
+        `SELECT "region_id", "name" FROM "region_master" WHERE "region_id" IN (${rph.join(',')})`,
+        allRegionIds
+      );
+      for (const r of regionData || []) regionNameMap[r.region_id] = r.name;
     }
 
     for (const row of rows) {
@@ -265,15 +231,9 @@ class UserModel extends BaseModel {
         row.region_names = mapped.map(id => regionNameMap[id] || '').join(',');
       } else {
         row.region_ids = String(row.region_id || '');
-        row.region_names = row.region_master?.name || null;
+        row.region_names = row.region_name || null;
       }
-      row.role = row.role_master?.name || null;
-      row.zone_name = row.zone_master?.name || null;
-      row.division_name = row.division_master?.name || null;
-      delete row.role_master;
-      delete row.zone_master;
-      delete row.division_master;
-      delete row.region_master;
+      row.role = row.role_name || null;
     }
 
     return rows;
@@ -281,21 +241,13 @@ class UserModel extends BaseModel {
 
   async approveUserWithRoleChange(userId, approvalStatus, roleId) {
     const updateData = { updated_date: new Date() };
-
     if (approvalStatus !== undefined && approvalStatus !== null && approvalStatus !== '') {
       updateData.approval_status = approvalStatus;
     }
-
     if (roleId !== undefined && roleId !== null && roleId !== '') {
       updateData.role_id = roleId;
     }
-
-    const { error } = await supabaseAdmin
-      .from('user_master')
-      .update(updateData)
-      .eq('user_id', userId);
-
-    if (error) throw error;
+    await db.update('user_master', updateData, { user_id: userId });
   }
 
   async isApproverAuthorized(currentUser, targetUser, currentUserRole) {
@@ -320,44 +272,29 @@ class UserModel extends BaseModel {
       if (targetUser.zone_id !== currentUser.zone_id) return false;
       if (targetRoleId === 4) return true;
       // For roles 5,6: same division within zone
-      const { data: targetDivisions } = await supabaseAdmin
-        .from('division_master')
-        .select('division_id')
-        .eq('zone_id', currentUser.zone_id);
+      const { rows: targetDivisions } = await db.query('SELECT "division_id" FROM "division_master" WHERE "zone_id" = $1', [currentUser.zone_id]);
       const zoneDivisionIds = targetDivisions.map(d => d.division_id);
       if (!zoneDivisionIds.includes(targetUser.division_id)) return false;
       if (targetRoleId === 5 || targetRoleId === 6) return true;
-      // For role 7: same region within zone's divisions
-      const { data: zoneRegions } = await supabaseAdmin
-        .from('region_master')
-        .select('region_id')
-        .in('division_id', zoneDivisionIds);
+      const divPh = zoneDivisionIds.map((_, i) => `$${i + 1}`);
+      const { rows: zoneRegions } = await db.query(`SELECT "region_id" FROM "region_master" WHERE "division_id" IN (${divPh.join(',')})`, zoneDivisionIds);
       const zoneRegionIds = zoneRegions.map(r => r.region_id);
       const targetRegions = await this._getUserRegionIds(targetUser.user_id);
       return targetRegions.some(r => zoneRegionIds.includes(r));
     }
 
-    // Manager / Division Manager (role_id=4): same division
     if (currentRoleId === 4) {
       if (targetUser.division_id !== currentUser.division_id) return false;
       if (targetRoleId === 5 || targetRoleId === 6) return true;
-      // For role 7: same region within division
-      const { data: divRegions } = await supabaseAdmin
-        .from('region_master')
-        .select('region_id')
-        .eq('division_id', currentUser.division_id);
+      const { rows: divRegions } = await db.query('SELECT "region_id" FROM "region_master" WHERE "division_id" = $1', [currentUser.division_id]);
       const divRegionIds = divRegions.map(r => r.region_id);
       const targetRegions = await this._getUserRegionIds(targetUser.user_id);
       return targetRegions.some(r => divRegionIds.includes(r));
     }
 
-    // Editor / Regional Master (role_id=5): role 7 only, same division's regions
     if (currentRoleId === 5) {
       if (targetRoleId !== 7) return false;
-      const { data: divRegions } = await supabaseAdmin
-        .from('region_master')
-        .select('region_id')
-        .eq('division_id', currentUser.division_id);
+      const { rows: divRegions } = await db.query('SELECT "region_id" FROM "region_master" WHERE "division_id" = $1', [currentUser.division_id]);
       const divRegionIds = divRegions.map(r => r.region_id);
       const targetRegions = await this._getUserRegionIds(targetUser.user_id);
       return targetRegions.some(r => divRegionIds.includes(r));
@@ -368,50 +305,31 @@ class UserModel extends BaseModel {
   }
 
   async _getUserRegionIds(userId) {
-    const { data: mappings } = await supabaseAdmin
-      .from('user_region_mapping')
-      .select('region_id')
-      .eq('user_id', userId);
-    if (mappings && mappings.length > 0) {
-      return mappings.map(m => m.region_id);
-    }
-    const { data: user } = await supabaseAdmin
-      .from('user_master')
-      .select('region_id')
-      .eq('user_id', userId)
-      .maybeSingle();
-    return user?.region_id ? [user.region_id] : [];
+    const { rows: mappings } = await db.query('SELECT "region_id" FROM "user_region_mapping" WHERE "user_id" = $1', [userId]);
+    if (mappings && mappings.length > 0) return mappings.map(m => m.region_id);
+    const { rows } = await db.query('SELECT "region_id" FROM "user_master" WHERE "user_id" = $1 LIMIT 1', [userId]);
+    return rows[0]?.region_id ? [rows[0].region_id] : [];
   }
 
   async findOne(criteria) {
     const key = Object.keys(criteria)[0];
     const value = criteria[key];
-    const { data, error } = await supabaseAdmin
-      .from('user_master')
-      .select(`*, zone_master!left(name), division_master!left(name), region_master!left(name)`)
-      .eq(key, value)
-      .maybeSingle();
-    if (error) throw error;
+    const { rows } = await db.query(`
+      SELECT u.*, z.name AS zone_name, d.name AS division_name, r.name AS region_name
+      FROM "user_master" u
+      LEFT JOIN "zone_master" z ON z.zone_id = u.zone_id
+      LEFT JOIN "division_master" d ON d.division_id = u.division_id
+      LEFT JOIN "region_master" r ON r.region_id = u.region_id
+      WHERE u."${key}" = $1
+      LIMIT 1
+    `, [value]);
+    const data = rows[0] || null;
     if (!data) return null;
-    data.zone_name = data.zone_master?.name || null;
-    data.division_name = data.division_master?.name || null;
-    data.region_name = data.region_master?.name || null;
-    delete data.zone_master;
-    delete data.division_master;
-    delete data.region_master;
     if (!data.region_name) {
-      const { data: mappings } = await supabaseAdmin
-        .from('user_region_mapping')
-        .select('region_id')
-        .eq('user_id', data.user_id)
-        .limit(1);
-      if (mappings && mappings.length > 0) {
-        const { data: region } = await supabaseAdmin
-          .from('region_master')
-          .select('name')
-          .eq('region_id', mappings[0].region_id)
-          .maybeSingle();
-        if (region) data.region_name = region.name;
+      const { rows: mappings } = await db.query('SELECT "region_id" FROM "user_region_mapping" WHERE "user_id" = $1 LIMIT 1', [data.user_id]);
+      if (mappings[0]) {
+        const { rows: regs } = await db.query('SELECT "name" FROM "region_master" WHERE "region_id" = $1 LIMIT 1', [mappings[0].region_id]);
+        if (regs[0]) data.region_name = regs[0].name;
       }
     }
     return data;
@@ -419,55 +337,31 @@ class UserModel extends BaseModel {
 
   async update(userId, updateData) {
     const fields = {};
-
     Object.keys(updateData).forEach(key => {
-      if (updateData[key] !== undefined) {
-        fields[key] = updateData[key];
-      }
+      if (updateData[key] !== undefined) fields[key] = updateData[key];
     });
-
     if (Object.keys(fields).length === 0) return null;
-
     fields.updated_date = new Date();
-
-    const { error } = await supabaseAdmin
-      .from('user_master')
-      .update(fields)
-      .eq('user_id', userId);
-
-    if (error) throw error;
+    await db.update('user_master', fields, { user_id: userId });
     return true;
   }
 
   async getFullUserDetail(userId) {
-    // Both lookups only need userId: run them in parallel.
     const [userRes, trainRes] = await Promise.all([
-      supabaseAdmin
-        .from('user_master')
-        .select(`*, role_master!left(name), zone_master!left(name), division_master!left(name), region_master!left(name)`)
-        .eq('user_id', userId)
-        .maybeSingle(),
-      supabaseAdmin
-        .from('user_train_mapping')
-        .select('train_id')
-        .eq('user_id', userId),
+      db.query(`
+        SELECT u.*, ro.name AS role_name, z.name AS zone_name, d.name AS division_name, r.name AS region_name
+        FROM "user_master" u
+        LEFT JOIN "role_master" ro ON ro.role_id = u.role_id
+        LEFT JOIN "zone_master" z ON z.zone_id = u.zone_id
+        LEFT JOIN "division_master" d ON d.division_id = u.division_id
+        LEFT JOIN "region_master" r ON r.region_id = u.region_id
+        WHERE u."user_id" = $1 LIMIT 1
+      `, [userId]),
+      db.query('SELECT "train_id" FROM "user_train_mapping" WHERE "user_id" = $1', [userId]),
     ]);
-    const { data, error } = userRes;
-    if (error) throw error;
+    const data = userRes.rows[0] || null;
     if (!data) return null;
-
-    const trainMappings = trainRes.data;
-
-    data.role_name = data.role_master?.name || null;
-    data.zone_name = data.zone_master?.name || null;
-    data.division_name = data.division_master?.name || null;
-    data.region_name = data.region_master?.name || null;
-    data.mapped_trains = (trainMappings || []).map(t => t.train_id).join(',');
-    delete data.role_master;
-    delete data.zone_master;
-    delete data.division_master;
-    delete data.region_master;
-
+    data.mapped_trains = (trainRes.rows || []).map(t => t.train_id).join(',');
     return data;
   }
 }

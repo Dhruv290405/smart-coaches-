@@ -1,4 +1,4 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
@@ -114,13 +114,10 @@ function userMatchesLocation(user, location) {
   if (target === 'unknown' || target === 'n/a' || target === 'na') return false;
 
   const values = [
-    user.division_master,
-    user.region_master,
-    user.zone_master,
-  ].map((rel) => {
-    const name = Array.isArray(rel) ? rel[0]?.name : rel?.name;
-    return normalizeLocation(name);
-  }).filter(Boolean);
+    user.division_name,
+    user.region_name,
+    user.zone_name,
+  ].map((v) => normalizeLocation(v)).filter(Boolean);
 
   return values.some((name) =>
     target === name ||
@@ -137,25 +134,26 @@ async function getEmailsForUsers(userIds, location = null) {
   // Candidates: every approved user (so division users who have not opened
   // the app yet still get emails). userMatchesLocation() below keeps only
   // users of the alert's own division, plus the tester.
-  let query = supabaseAdmin
-    .from('user_master')
-    .select(`
-      user_id, email, first_name, role_id,
-      zone_master!left(name),
-      division_master!left(name),
-      region_master!left(name)
-    `)
-    .ilike('approval_status', 'approved');
+  let sql = `
+    SELECT u.user_id, u.email, u.first_name, u.role_id,
+           z.name AS zone_name, d.name AS division_name, r.name AS region_name
+    FROM user_master u
+    LEFT JOIN zone_master z ON z.id = u.zone_id
+    LEFT JOIN division_master d ON d.id = u.division_id
+    LEFT JOIN region_master r ON r.id = u.region_id
+    WHERE LOWER(u.approval_status) = 'approved'`;
+  const params = [];
 
   if (!location) {
-    // No concrete alert location: never email another division - recipients
-    // already resolved for this alert + tester only.
-    query = ids.length > 0
-      ? query.or(`user_id.in.(${ids.join(',')}),email.eq.tester@example.com`)
-      : query.eq('email', 'tester@example.com');
+    if (ids.length > 0) {
+      params.push(ids);
+      sql += ` AND (u.user_id = ANY($${params.length}) OR u.email = 'tester@example.com')`;
+    } else {
+      sql += ` AND u.email = 'tester@example.com'`;
+    }
   }
 
-  const { data, error } = await query;
+  const { data, error } = await db.query(sql, params);
   if (error) {
     console.error('[EMAIL] Failed to fetch recipient emails:', error.message);
     return [];

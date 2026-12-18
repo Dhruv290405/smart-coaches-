@@ -94,13 +94,9 @@ const hardwareIssueController = {
 
   async getMapping(req, res) {
     try {
-      const { data, error } = await require("../config/supabaseAdmin")
-        .from("device_compartment_mapping")
-        .select("*")
-        .order("coach_no")
-        .order("compartment_no");
-      if (error) throw error;
-      return successResponse(res, "Device mapping fetched", { devices: data || [] });
+      const db = require("../config/rdsDb");
+      const { rows } = await db.query('SELECT * FROM "device_compartment_mapping" ORDER BY "coach_no", "compartment_no"');
+      return successResponse(res, "Device mapping fetched", { devices: rows || [] });
     } catch (error) {
       console.error("HardwareIssue getMapping error:", error.message);
       return res.status(500).json({ success: false, error: error.message });

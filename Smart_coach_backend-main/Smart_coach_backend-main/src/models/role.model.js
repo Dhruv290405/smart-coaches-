@@ -1,5 +1,5 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
 const BaseModel = require('./base.model');
+const db = require('../config/rdsDb');
 
 class RoleModel extends BaseModel {
   constructor() {
@@ -7,45 +7,22 @@ class RoleModel extends BaseModel {
   }
 
   async getRoleNameById(roleId) {
-    console.log('Fetching role name for role ID:', roleId);
-    const { data, error } = await supabaseAdmin
-      .from('role_master')
-      .select('name')
-      .eq('role_id', roleId)
-      .eq('is_active', 1);
-    if (error) throw error;
-    console.log('Role name query result:', data);
-    return data.length > 0 ? data[0].name : null;
+    const { rows } = await db.query('SELECT "name" FROM "role_master" WHERE "role_id" = $1 AND "is_active" = 1 LIMIT 1', [roleId]);
+    return rows.length > 0 ? rows[0].name : null;
   }
 
   async getRoleIdByUser(userId) {
-    console.log('Fetching role ID for user:', userId);
-    const { data, error } = await supabaseAdmin
-      .from('user_master')
-      .select('role_id')
-      .eq('user_id', userId);
-    if (error) throw error;
-    console.log('Role ID query result:', data);
-    return data.length > 0 ? data[0].role_id : null;
+    const { rows } = await db.query('SELECT "role_id" FROM "user_master" WHERE "user_id" = $1 LIMIT 1', [userId]);
+    return rows.length > 0 ? rows[0].role_id : null;
   }
 
   async getRoleIdByName(roleName) {
-    const { data, error } = await supabaseAdmin
-      .from('role_master')
-      .select('role_id')
-      .eq('name', roleName)
-      .eq('is_active', 1);
-    if (error) throw error;
-    return data.length > 0 ? data[0].role_id : null;
+    const { rows } = await db.query('SELECT "role_id" FROM "role_master" WHERE "name" = $1 AND "is_active" = 1 LIMIT 1', [roleName]);
+    return rows.length > 0 ? rows[0].role_id : null;
   }
 
   async getAllActiveRoles() {
-    const { data: rows, error } = await supabaseAdmin
-      .from('role_master')
-      .select('role_id, name')
-      .eq('is_active', true)
-      .order('name');
-    if (error) throw error;
+    const { rows } = await db.query('SELECT "role_id", "name" FROM "role_master" WHERE "is_active" = true ORDER BY "name"');
     return rows;
   }
 

@@ -1,24 +1,19 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 class BaseModel {
   constructor(tableName) {
     this.tableName = tableName;
-    this.supabase = supabaseAdmin;
+    this.db = db;
   }
 
   async findOne(conditions) {
     try {
       const keys = Object.keys(conditions);
-      let query = this.supabase.from(this.tableName).select('*');
-      keys.forEach(key => {
-        query = query.eq(key, conditions[key]);
-      });
-      const { data, error } = await query.limit(1).single();
-      if (error) {
-        if (error.code === 'PGRST116') return null;
-        throw error;
-      }
-      return data || null;
+      const params = [];
+      const where = keys.map(k => { params.push(conditions[k]); return `"${k}" = $${params.length}`; });
+      const sql = `SELECT * FROM "${this.tableName}" WHERE ${where.join(' AND ')} LIMIT 1`;
+      const { rows } = await db.query(sql, params);
+      return rows[0] || null;
     } catch (error) {
       console.error(error);
       throw error;
@@ -28,13 +23,14 @@ class BaseModel {
   async findAll(conditions = {}) {
     try {
       const keys = Object.keys(conditions);
-      let query = this.supabase.from(this.tableName).select('*');
-      keys.forEach(key => {
-        query = query.eq(key, conditions[key]);
-      });
-      const { data, error } = await query;
-      if (error) throw error;
-      return data || [];
+      const params = [];
+      let sql = `SELECT * FROM "${this.tableName}"`;
+      if (keys.length > 0) {
+        const where = keys.map(k => { params.push(conditions[k]); return `"${k}" = $${params.length}`; });
+        sql += ` WHERE ${where.join(' AND ')}`;
+      }
+      const { rows } = await db.query(sql, params);
+      return rows || [];
     } catch (error) {
       console.error(error);
       throw error;
@@ -44,16 +40,13 @@ class BaseModel {
   async create(data) {
     try {
       const createdDateUTC = new Date();
-      const finalData = {
-        ...data,
-        created_date: createdDateUTC
-      };
-      const { data: inserted, error } = await this.supabase
-        .from(this.tableName)
-        .insert([finalData])
-        .select();
-      if (error) throw error;
-      return { id: inserted[0].id, ...finalData };
+      const finalData = { ...data, created_date: createdDateUTC };
+      const cols = Object.keys(finalData);
+      const params = cols.map(c => finalData[c]);
+      const placeholders = cols.map((_, i) => `$${i + 1}`);
+      const sql = `INSERT INTO "${this.tableName}" (${cols.map(c => `"${c}"`).join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`;
+      const { rows } = await db.query(sql, params);
+      return rows[0] || { ...finalData };
     } catch (error) {
       console.error(error);
       throw error;
@@ -62,13 +55,13 @@ class BaseModel {
 
   async update(id, data) {
     try {
-      const { data: updated, error } = await this.supabase
-        .from(this.tableName)
-        .update(data)
-        .eq('id', id)
-        .select();
-      if (error) throw error;
-      return { id, ...data };
+      const cols = Object.keys(data);
+      const params = [];
+      const setParts = cols.map(c => { params.push(data[c]); return `"${c}" = $${params.length}`; });
+      params.push(id);
+      const sql = `UPDATE "${this.tableName}" SET ${setParts.join(', ')} WHERE "id" = $${params.length} RETURNING *`;
+      const { rows } = await db.query(sql, params);
+      return rows[0] || { id, ...data };
     } catch (error) {
       console.error(error);
       throw error;
@@ -77,11 +70,7 @@ class BaseModel {
 
   async delete(id) {
     try {
-      const { error } = await this.supabase
-        .from(this.tableName)
-        .delete()
-        .eq('id', id);
-      if (error) throw error;
+      await db.query(`DELETE FROM "${this.tableName}" WHERE "id" = $1`, [id]);
       return { id };
     } catch (error) {
       console.error(error);

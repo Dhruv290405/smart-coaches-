@@ -1,4 +1,4 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const BaseModel = require("./base.model");
 
 class Sensor_makeModel extends BaseModel {
@@ -7,10 +7,7 @@ class Sensor_makeModel extends BaseModel {
   }
 
   async getAllSensorMake() {
-    const { data: rows, error } = await supabaseAdmin
-      .from('sensor_make')
-      .select('*');
-    if (error) throw error;
+    const { rows } = await db.query('SELECT * FROM "sensor_make"');
     return rows;
   }
 }

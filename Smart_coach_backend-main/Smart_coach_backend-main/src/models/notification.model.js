@@ -1,51 +1,25 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 const NotificationModel = {
     getByUserId: async (userId, limit = 20, offset = 0) => {
-        try {
-            const { data, error } = await supabaseAdmin
-                .from('user_notifications')
-                .select('*')
-                .eq('user_id', userId)
-                .order('created_at', { ascending: false })
-                .range(offset, offset + limit - 1);
-            if (error) throw error;
-            return data || [];
-        } catch (err) {
-            console.error("Model Error [getByUserId]:", err.message);
-            throw err;
-        }
+        const { rows } = await db.query(
+            'SELECT * FROM "user_notifications" WHERE "user_id" = $1 ORDER BY "created_at" DESC LIMIT $2 OFFSET $3',
+            [userId, limit, offset]
+        );
+        return rows || [];
     },
 
     markAsRead: async (notificationId, userId) => {
-        try {
-            const { data, error } = await supabaseAdmin
-                .from('user_notifications')
-                .update({ is_read: true })
-                .eq('id', notificationId)
-                .eq('user_id', userId)
-                .select();
-            if (error) throw error;
-            return data;
-        } catch (err) {
-            console.error("Model Error [markAsRead]:", err.message);
-            throw err;
-        }
+        const { rows } = await db.query(
+            'UPDATE "user_notifications" SET "is_read" = true WHERE "id" = $1 AND "user_id" = $2 RETURNING *',
+            [notificationId, userId]
+        );
+        return rows;
     },
 
     deleteNotification: async (notificationId, userId) => {
-        try {
-            const { error } = await supabaseAdmin
-                .from('user_notifications')
-                .delete()
-                .eq('id', notificationId)
-                .eq('user_id', userId);
-            if (error) throw error;
-            return true;
-        } catch (err) {
-            console.error("Model Error [deleteNotification]:", err.message);
-            throw err;
-        }
+        await db.query('DELETE FROM "user_notifications" WHERE "id" = $1 AND "user_id" = $2', [notificationId, userId]);
+        return true;
     }
 };
 

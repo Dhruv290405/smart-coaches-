@@ -2,7 +2,7 @@ const { validationResult } = require('express-validator');
 const { successResponse, errorResponse } = require('../utils/response');
 const trainModel = require('../models/train.model');
 const coachModel = require('../models/coach.model');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const userModel = require('../models/user.model');
 const rbac = require('../utils/rbac');
 
@@ -142,18 +142,13 @@ const trainController = {
         regionIds = requestedRegionIds;
       } else if (divisionId === -1) {
         // Whole division selected -> restrict to every region in the zone.
-        const { data: divisions, error: divErr } = await supabaseAdmin
-          .from('division_master')
-          .select('division_id')
-          .eq('zone_id', zoneId);
-        if (divErr) throw divErr;
+        const divisions = await db.select('division_master', ['division_id'], { zone_id: zoneId });
         const divisionIds = (divisions || []).map(d => d.division_id);
         if (divisionIds.length > 0) {
-          const { data: regions, error: regErr } = await supabaseAdmin
-            .from('region_master')
-            .select('region_id')
-            .in('division_id', divisionIds);
-          if (regErr) throw regErr;
+          const { rows: regions } = await db.query(
+            `SELECT region_id FROM region_master WHERE division_id = ANY($1)`,
+            [divisionIds]
+          );
           regionIds = (regions || []).map(r => r.region_id);
           if (regionIds.length === 0) regionIds = null;
         }
@@ -174,11 +169,7 @@ const trainController = {
       if (user_id) {
         console.log(`Fetching mapped trains for user ID: ${user_id}`);
         const userId = user_id;
-        const { data: mappedRows, error: mapErr } = await supabaseAdmin
-          .from('user_train_mapping')
-          .select('train_id')
-          .eq('user_id', userId);
-        if (mapErr) throw mapErr;
+        const mappedRows = await db.select('user_train_mapping', ['train_id'], { user_id: userId });
         userMappedTrainIds = (mappedRows || []).map(row => row.train_id);
       }
 

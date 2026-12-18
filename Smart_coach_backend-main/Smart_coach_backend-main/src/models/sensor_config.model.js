@@ -1,5 +1,5 @@
 const BaseModel = require("./base.model");
-const supabaseAdmin = require("../config/supabaseAdmin");
+const db = require("../config/rdsDb");
 
 class Sensor_configModel extends BaseModel {
   constructor() {
@@ -7,183 +7,77 @@ class Sensor_configModel extends BaseModel {
   }
 
   async getSensorTypeId(device_id) {
-    const { data, error } = await supabaseAdmin
-      .from("sensor_device_mapping")
-      .select("sensor_id")
-      .eq("device_id", device_id)
-      .maybeSingle();
-    if (error) throw error;
-    return data ? data.sensor_id : null;
+    const { rows } = await db.query('SELECT "sensor_id" FROM "sensor_device_mapping" WHERE "device_id" = $1 LIMIT 1', [device_id]);
+    return rows[0] ? rows[0].sensor_id : null;
   }
 
   async getRuleId(sensor_type_id) {
-    if (sensor_type_id === null || sensor_type_id === undefined || sensor_type_id === '') {
-      return null;
-    }
-    const { data, error } = await supabaseAdmin
-      .from("rule_sensor_mapping")
-      .select("rule_id")
-      .eq("sensor_type_id", sensor_type_id)
-      .maybeSingle();
-    if (error) throw error;
-    return data ? data.rule_id : null;
+    if (sensor_type_id === null || sensor_type_id === undefined || sensor_type_id === '') return null;
+    const { rows } = await db.query('SELECT "rule_id" FROM "rule_sensor_mapping" WHERE "sensor_type_id" = $1 LIMIT 1', [sensor_type_id]);
+    return rows[0] ? rows[0].rule_id : null;
   }
 
-  async insertSensorConfig({
-    sensor_id,
-    device_id,
-    sensor_type_id,
-    rule_id,
-    sensor_make_id,
-    install_date,
-    placement,
-    location,
-    remarks,
-    master_module_id,
-    coach_id
-  }) {
-    const { data: existing, error: findError } = await supabaseAdmin
-      .from("sensor_config")
-      .select("sensor_config_id")
-      .eq("sensor_id", sensor_id)
-      .maybeSingle();
-    if (findError) throw findError;
+  async insertSensorConfig({ sensor_id, device_id, sensor_type_id, rule_id, sensor_make_id, install_date, placement, location, remarks, master_module_id, coach_id }) {
+    const { rows: existing } = await db.query('SELECT "sensor_config_id" FROM "sensor_config" WHERE "sensor_id" = $1 LIMIT 1', [sensor_id]);
+    if (existing && existing.length > 0) throw new Error(`Sensor with ID "${sensor_id}" already exists.`);
 
-    if (existing) {
-      throw new Error(`Sensor with ID "${sensor_id}" already exists.`);
-    }
-
-    const { data: result, error: insError } = await supabaseAdmin
-      .from("sensor_config")
-      .insert([{
-        sensor_id,
-        device_id,
-        sensor_type_id,
-        rule_id,
-        sensor_make_id,
-        install_date,
-        placement,
-        location,
-        remarks,
-        master_module_id,
-        coach_id,
-        status: 'ONLINE',
-        created_at: new Date().toISOString(),
-        is_active: 1
-      }])
-      .select();
-
-    if (insError) throw insError;
+    const { data: result } = await db.insert('sensor_config', {
+      sensor_id, device_id, sensor_type_id, rule_id, sensor_make_id, install_date, placement, location, remarks, master_module_id, coach_id,
+      status: 'ONLINE', created_at: new Date().toISOString(), is_active: 1
+    });
     return result[0].sensor_config_id;
   }
 
   async getAllSensorConfigs() {
-    const { data: rows, error } = await supabaseAdmin
-      .from("sensor_config")
-      .select(`
-        *,
-        device_master:device_id(tech_coach_no, comm_coach_no, train_no, train_location)
-      `)
-      .order("sensor_config_id", { ascending: false });
-    if (error) throw error;
+    const { rows } = await db.query(
+      `SELECT sc.*, dm."tech_coach_no", dm."comm_coach_no", dm."train_no", dm."train_location"
+       FROM "sensor_config" sc
+       LEFT JOIN "device_master" dm ON dm."device_id" = sc."device_id"
+       ORDER BY sc."sensor_config_id" DESC`
+    );
 
     return (rows || []).map(r => ({
       ...r,
-      tech_coach_no: r.device_master ? r.device_master.tech_coach_no || '' : '',
-      comm_coach_no: r.device_master ? r.device_master.comm_coach_no || '' : '',
-      train_no: r.device_master ? r.device_master.train_no || '' : '',
-      train_location: r.device_master ? r.device_master.train_location || '' : '',
+      tech_coach_no: r.tech_coach_no || '',
+      comm_coach_no: r.comm_coach_no || '',
+      train_no: r.train_no || '',
+      train_location: r.train_location || '',
       status: r.status || (r.is_active ? 'ONLINE' : 'OFFLINE'),
-      created_at: r.created_at || r.install_date || null,
-      device_master: undefined
+      created_at: r.created_at || r.install_date || null
     }));
   }
 
   async noOfDevicesAttachedToModule(module_id) {
-    const { count, error } = await supabaseAdmin
-      .from("module_device_mapping")
-      .select("*", { count: "exact", head: true })
-      .eq("module_id", module_id);
-    if (error) throw error;
-    return count || 0;
+    const { rows } = await db.query('SELECT COUNT(*)::int AS count FROM "module_device_mapping" WHERE "module_id" = $1', [module_id]);
+    return rows[0] ? rows[0].count : 0;
   }
 
-  async updateSensorConfig(sensor_config_id, {
-    sensor_id,
-    device_id,
-    sensor_make_id,
-    install_date,
-    placement,
-    location,
-    remarks
-  }) {
-    const { data: existing, error: findError } = await supabaseAdmin
-      .from("sensor_config")
-      .select("sensor_config_id")
-      .eq("sensor_id", sensor_id)
-      .neq("sensor_config_id", sensor_config_id)
-      .maybeSingle();
-    if (findError) throw findError;
+  async updateSensorConfig(sensor_config_id, { sensor_id, device_id, sensor_make_id, install_date, placement, location, remarks }) {
+    const { rows: existing } = await db.query(
+      'SELECT "sensor_config_id" FROM "sensor_config" WHERE "sensor_id" = $1 AND "sensor_config_id" != $2 LIMIT 1',
+      [sensor_id, sensor_config_id]
+    );
+    if (existing && existing.length > 0) throw new Error(`Sensor ID "${sensor_id}" already exists in another config.`);
 
-    if (existing) {
-      throw new Error(`Sensor ID "${sensor_id}" already exists in another config.`);
-    }
-
-    const { data, error: updError } = await supabaseAdmin
-      .from("sensor_config")
-      .update({
-        sensor_id,
-        device_id,
-        sensor_make_id,
-        install_date,
-        placement,
-        location,
-        remarks
-      })
-      .eq("sensor_config_id", sensor_config_id)
-      .select();
-
-    if (updError) throw updError;
-    return data && data.length > 0;
+    const { rows } = await db.query(
+      `UPDATE "sensor_config" SET "sensor_id"=$1, "device_id"=$2, "sensor_make_id"=$3, "install_date"=$4, "placement"=$5, "location"=$6, "remarks"=$7
+       WHERE "sensor_config_id"=$8 RETURNING *`,
+      [sensor_id, device_id, sensor_make_id, install_date, placement, location, remarks, sensor_config_id]
+    );
+    return rows && rows.length > 0;
   }
 
   async deleteSensorConfig(sensor_config_id) {
-    const { data, error } = await supabaseAdmin
-      .from("sensor_config")
-      .delete()
-      .eq("sensor_config_id", sensor_config_id)
-      .select();
-
-    if (error) throw error;
-
+    const { rows } = await db.query('DELETE FROM "sensor_config" WHERE "sensor_config_id" = $1 RETURNING *', [sensor_config_id]);
     console.log(`Deleted sensor config with ID ${sensor_config_id}`);
-
-    return data && data.length > 0;
+    return rows && rows.length > 0;
   }
 
   async getTrainAndCoachBySensorId(sensor_id) {
-    const { data: row, error } = await supabaseAdmin
-      .from("sensor_config")
-      .select("coach_id")
-      .eq("sensor_id", sensor_id)
-      .maybeSingle();
-
-    if (error) throw error;
-
-    const coach_id = row ? row.coach_id : null;
-
-    if (!coach_id) {
-      return null;
-    }
-
-    await supabaseAdmin
-      .from("coach_master")
-      .select("coach_id")
-      .eq("coach_id", coach_id);
-
-    const train_id = null;
-
-    return { coach_id, train_id };
+    const { rows } = await db.query('SELECT "coach_id" FROM "sensor_config" WHERE "sensor_id" = $1 LIMIT 1', [sensor_id]);
+    const coach_id = rows[0] ? rows[0].coach_id : null;
+    if (!coach_id) return null;
+    return { coach_id, train_id: null };
   }
 }
 

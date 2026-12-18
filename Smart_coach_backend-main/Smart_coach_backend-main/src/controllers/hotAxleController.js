@@ -1,5 +1,5 @@
 const HotAxleModel = require("../models/hotAxle.model");
-const supabaseAdmin = require("../config/supabaseAdmin");
+const db = require("../config/rdsDb");
 const rbac = require("../utils/rbac");
 const sOld = require('../config/supabaseOld');
 const { broadcastPushNotification } = require("../utils/notificationService");
@@ -220,9 +220,7 @@ const hotAxleController = {
             // coaches_hams schema: id, technical_id, coach_no, device_id, train_no, location, actual_id
             // device_id here = brake binding device (SCBB-NP-003)
             // coach_no = coach number shown as Technical ID (B1)
-            const { data: hamsRegs } = await supabaseAdmin
-                .from('coaches_hams')
-                .select('coach_no, train_no, technical_id, location, actual_id, device_id');
+            const { rows: hamsRegs } = await db.query('SELECT "coach_no", "train_no", "technical_id", "location", "actual_id", "device_id" FROM "coaches_hams"');
 
             // Build lookup maps by actual_id and technical_id (lowercased)
             const hamsMetaMap = {};
@@ -672,14 +670,10 @@ const hotAxleController = {
                 }
 
                 // Use coaches_hams as the registration source for Section 1 HAMS devices
-                const { data: hamsRegs } = await supabaseAdmin
-                    .from('coaches_hams')
-                    .select('coach_no, train_no, technical_id, location, actual_id, device_id');
+                const { rows: hamsRegs } = await db.query('SELECT "coach_no", "train_no", "technical_id", "location", "actual_id", "device_id" FROM "coaches_hams"');
 
                 // Fetch coach types from coaches_railway
-                const { data: railRegs } = await supabaseAdmin
-                    .from('coaches_railway')
-                    .select('device_id, coach_type');
+                const { rows: railRegs } = await db.query('SELECT "device_id", "coach_type" FROM "coaches_railway"');
                 
                 const railCoachTypeMap = {};
                 for (const r of (railRegs || [])) {
@@ -757,19 +751,16 @@ const hotAxleController = {
                 });
             } else if (hasSection2) {
                 let authorizedCoaches = await rbac.getAuthorizedCoachNumbers(req.user);
-                let query = supabaseAdmin
-                    .from('hot_axle_logs')
-                    .select('*')
-                    .order('id', { ascending: false })
-                    .limit(500);
-
+                let params = [];
+                let where = '';
+                let idx = 1;
                 if (authorizedCoaches && authorizedCoaches.length > 0) {
-                    query = query.in('coach_number', authorizedCoaches);
+                    const ph = authorizedCoaches.map(() => `$${idx++}`);
+                    where = `WHERE "coach_number" IN (${ph.join(',')})`;
+                    params.push(...authorizedCoaches);
                 }
-
-                const { data, error } = await query;
-
-                if (error) throw error;
+                params.push(500);
+                const { rows: data } = await db.query(`SELECT * FROM "hot_axle_logs" ${where} ORDER BY "id" DESC LIMIT $${idx}`, params);
 
                 const mapped = (data || []).map(item => {
                     const temps = [item.a11_temp, item.a12_temp, item.a21_temp, item.a22_temp,

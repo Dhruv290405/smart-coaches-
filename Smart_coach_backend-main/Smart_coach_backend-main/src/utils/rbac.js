@@ -10,7 +10,7 @@
  * are for permissions only and must never widen the data scope.
  */
 
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 /**
  * Get the user's location(s) — returns an array of unique locations (division, region, zone)
@@ -128,13 +128,13 @@ async function getScopedRegionIds(user) {
   if (locs.length === 0) return [];
 
   const normalised = locs.map(l => _normaliseLocation(l));
-  const [{ data: divisions }, { data: regions }] = await Promise.all([
-    supabaseAdmin.from('division_master').select('division_id,name'),
-    supabaseAdmin.from('region_master').select('region_id,name,division_id')
+  const [divRes, regRes] = await Promise.all([
+    db.query('SELECT "division_id", "name" FROM "division_master"'),
+    db.query('SELECT "region_id", "name", "division_id" FROM "region_master"')
   ]);
 
-  const divisionRows = divisions || [];
-  const regionRows = regions || [];
+  const divisionRows = divRes.rows || [];
+  const regionRows = regRes.rows || [];
 
   let matchedDivisions = divisionRows.filter(d =>
     normalised.includes(_normaliseLocation(d.name))
@@ -169,11 +169,9 @@ async function getScopedRegionIds(user) {
  * known region.
  */
 async function getTrainRegionMap() {
-  const { data } = await supabaseAdmin
-    .from('train_master')
-    .select('train_id, region_id, origination_region_id');
+  const { rows } = await db.query('SELECT "train_id", "region_id", "origination_region_id" FROM "train_master"');
   const map = {};
-  for (const t of data || []) map[t.train_id] = t;
+  for (const t of rows || []) map[t.train_id] = t;
   return map;
 }
 
@@ -280,53 +278,32 @@ async function getAuthorizedDeviceIdsForLocation(user) {
   if (isUnrestrictedUser(user)) return null;
   const loc = getUserLocation(user);
   if (!loc) return [];
-  const { data } = await supabaseAdmin
-    .from('coaches_railway')
-    .select('device_id')
-    .ilike('Location', loc);
-  return (data || []).map(r => r.device_id).filter(Boolean);
+  const { rows } = await db.query('SELECT "device_id" FROM "coaches_railway" WHERE "Location" ILIKE $1', [loc]);
+  return (rows || []).map(r => r.device_id).filter(Boolean);
 }
 
-/**
- * Get coach numbers that belong to the user's location from coaches_railway.
- */
 async function getAuthorizedCoachNumbers(user) {
   if (isUnrestrictedUser(user)) return null;
   const loc = getUserLocation(user);
   if (!loc) return [];
-  const { data } = await supabaseAdmin
-    .from('coaches_railway')
-    .select('coach_no')
-    .ilike('Location', loc);
-  return (data || []).map(r => r.coach_no).filter(Boolean);
+  const { rows } = await db.query('SELECT "coach_no" FROM "coaches_railway" WHERE "Location" ILIKE $1', [loc]);
+  return (rows || []).map(r => r.coach_no).filter(Boolean);
 }
 
-/**
- * Get device_ids that belong to the user's location.
- */
 async function getAuthorizedDeviceIds(user) {
   if (isUnrestrictedUser(user)) return null;
   const loc = getUserLocation(user);
   if (!loc) return [];
-  const { data } = await supabaseAdmin
-    .from('coaches_railway')
-    .select('device_id')
-    .ilike('Location', loc);
-  return (data || []).map(r => r.device_id).filter(Boolean);
+  const { rows } = await db.query('SELECT "device_id" FROM "coaches_railway" WHERE "Location" ILIKE $1', [loc]);
+  return (rows || []).map(r => r.device_id).filter(Boolean);
 }
 
-/**
- * Get train numbers that belong to the user's location.
- */
 async function getAuthorizedTrainNumbers(user) {
   if (isUnrestrictedUser(user)) return null;
   const loc = getUserLocation(user);
   if (!loc) return [];
-  const { data } = await supabaseAdmin
-    .from('coaches_railway')
-    .select('Train_no')
-    .ilike('Location', loc);
-  return [...new Set((data || []).map(r => r.Train_no).filter(Boolean))];
+  const { rows } = await db.query('SELECT "Train_no" FROM "coaches_railway" WHERE "Location" ILIKE $1', [loc]);
+  return [...new Set((rows || []).map(r => r.Train_no).filter(Boolean))];
 }
 
 /**
@@ -334,13 +311,9 @@ async function getAuthorizedTrainNumbers(user) {
  */
 function rbacMiddleware(req, res, next) {
   if (req.user && !req.user.region_name && req.user.region_id) {
-    supabaseAdmin
-      .from('region_master')
-      .select('name')
-      .eq('region_id', req.user.region_id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (data) req.user.region_name = data.name;
+    db.query('SELECT "name" FROM "region_master" WHERE "region_id" = $1 LIMIT 1', [req.user.region_id])
+      .then(({ rows }) => {
+        if (rows[0]) req.user.region_name = rows[0].name;
         next();
       })
       .catch(() => next());

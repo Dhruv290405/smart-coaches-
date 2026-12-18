@@ -3,7 +3,7 @@ const express = require('express');
 const path = require('path');
 const cors = require('cors');
 const morgan = require('morgan');
-const supabaseAdmin = require('./src/config/supabaseAdmin');
+const db = require('./src/config/rdsDb');
 const { errorResponse } = require('./src/utils/response');
 const { createServer } = require('http');
 const { Server } = require('socket.io');
@@ -224,8 +224,7 @@ app.post('/migrate-all', (req, res) => {
       let ok = 0, fail = 0;
       for (const row of rows) {
         try {
-          const { error } = await supabaseAdmin.from(table).insert(row).maybeSingle();
-          if (error) throw error;
+          await db.insert(table, row);
           ok++;
         } catch (e) {
           fail++;
@@ -266,7 +265,7 @@ app.post('/migrate-all', (req, res) => {
     } catch (e) { logR('coach_master err: ' + e.message); }
 
     try {
-      const { data: zones } = await supabaseAdmin.from('zone_master').select('zone_id');
+      const { rows: zones } = await db.query('SELECT "zone_id" FROM "zone_master"');
       const allDivs = [];
       for (const z of (zones || [])) {
         const divs = await GET(`/masters/divisions?zone_id=${z.zone_id}`);
@@ -280,14 +279,14 @@ app.post('/migrate-all', (req, res) => {
       const regs = await GET('/regions');
       if (regs) allRegs.push(...regs);
       if (!allRegs.length) {
-        const { data: divs } = await supabaseAdmin.from('division_master').select('division_id');
+        const { rows: divs } = await db.query('SELECT "division_id" FROM "division_master"');
         for (const d of (divs || [])) { const r = await GET(`/masters/regions?division_id=${d.division_id}`); if (r) allRegs.push(...r); }
       }
       if (allRegs.length) { await insertData('region_master', allRegs); }
     } catch (e) { logR('region_master err: ' + e.message); }
 
     try {
-      const { error } = await supabaseAdmin.from('user_master').insert({
+      await db.insert('user_master', {
         user_id: 1, first_name: 'Tester', last_name: 'Backend',
         email: 'tester@example.com', mobile_number: '9000000000', gender: 'Male',
         organisation_type: 'Railway', organisation_name: 'Indian Railways',
@@ -296,9 +295,8 @@ app.post('/migrate-all', (req, res) => {
         pan_card_no: 'ABCDE1234F', aadhar_no: '123456789012', company_id: '1',
         created_date: new Date().toISOString(),
         password_hash: '$2b$10$5GoOa5baUkZRMjRCAwOhbudp6n8Ww2l0DPu6vNGhMeCGg0su1cakW'
-      }).maybeSingle();
-      if (error && !error.message.includes('duplicate')) logR('user insert err: ' + error.message);
-      else logR('user_master: tester user inserted with password_hash');
+      }, { onConflict: 'user_id', returning: false });
+      logR('user_master: tester user inserted with password_hash');
     } catch (e) { logR('user insert err: ' + e.message); }
 
     logR('--- Migration Complete ---');
@@ -307,12 +305,8 @@ app.post('/migrate-all', (req, res) => {
 
 app.get('/create-fsds-table', async (req, res) => {
   try {
-    const { error } = await supabaseAdmin.from('fsds_logs').select('id').limit(1);
-    if (error) {
-      res.json({ success: false, error: error.message, message: 'fsds_logs table may not exist' });
-    } else {
-      res.json({ success: true, message: 'fsds_logs table exists' });
-    }
+    await db.query('SELECT "id" FROM "fsds_logs" LIMIT 1');
+    res.json({ success: true, message: 'fsds_logs table exists' });
   } catch (e) {
     res.json({ success: false, error: e.message });
   }
@@ -336,13 +330,9 @@ app.use((err, req, res, next) => {
 
 const startServer = async () => {
   try {
-    console.log(' Starting server with Supabase backend...');
-    const { error } = await supabaseAdmin.from('device_master').select('device_id').limit(1);
-    if (error) {
-      console.error(' Supabase connection failed:', error.message);
-    } else {
-      console.log(' Supabase connection verified.');
-    }
+    console.log(' Starting server with AWS RDS PostgreSQL backend...');
+    await db.query('SELECT "device_id" FROM "device_master" LIMIT 1');
+    console.log(' RDS PostgreSQL connection verified.');
 
     startSupabaseListener();
     // Local/dev testing against the production DB must never re-dispatch live

@@ -1,5 +1,4 @@
-const supabaseAdminClient = require('../config/supabaseAdmin');
-const supabaseAdmin = supabaseAdminClient.supabaseAdmin || supabaseAdminClient;
+const db = require('../config/rdsDb');
 const rbac = require('../utils/rbac');
 const sms = require('./sms.service');
 
@@ -35,17 +34,23 @@ function isThrottled(dedupKey) {
  * @returns {Promise<Array<{user_id, first_name, mobile_number, role_name}>>}
  */
 async function getRecipients(location, severity, targetUserIds = null) {
-  let query = supabaseAdmin
-    .from('user_master')
-    .select('user_id, first_name, email, mobile_number, role_id, division_name, region_name, zone_name, role_master!left(name), division_master!left(name), region_master!left(name), zone_master!left(name)')
-    .not('mobile_number', 'is', null)
-    .ilike('approval_status', 'approved');
+  let sql = `
+    SELECT u.user_id, u.first_name, u.email, u.mobile_number, u.role_id,
+           rm.name AS role_name, d.name AS division_name, r.name AS region_name, z.name AS zone_name
+    FROM user_master u
+    LEFT JOIN role_master rm ON rm.id = u.role_id
+    LEFT JOIN division_master d ON d.id = u.division_id
+    LEFT JOIN region_master r ON r.id = u.region_id
+    LEFT JOIN zone_master z ON z.id = u.zone_id
+    WHERE u.mobile_number IS NOT NULL AND LOWER(u.approval_status) = 'approved'`;
+  const params = [];
 
   if (targetUserIds && Array.isArray(targetUserIds) && targetUserIds.length > 0) {
-    query = query.in('user_id', targetUserIds);
+    params.push(targetUserIds);
+    sql += ` AND u.user_id = ANY($${params.length})`;
   }
 
-  const { data: users, error } = await query;
+  const { data: users, error } = await db.query(sql, params);
   if (error || !users) {
     console.error('❌ [SMS] Error fetching recipients:', error?.message);
     return [];
@@ -66,9 +71,9 @@ async function getRecipients(location, severity, targetUserIds = null) {
     // (any role) only for their own division.
     if (String(u.email || '').trim().toLowerCase() === 'tester@example.com') return true;
 
-    const divName = (Array.isArray(u.division_master) ? u.division_master[0]?.name : u.division_master?.name) || u.division_name || '';
-    const regName = (Array.isArray(u.region_master) ? u.region_master[0]?.name : u.region_master?.name) || u.region_name || '';
-    const zoneName = (Array.isArray(u.zone_master) ? u.zone_master[0]?.name : u.zone_master?.name) || u.zone_name || '';
+    const divName = u.division_name || '';
+    const regName = u.region_name || '';
+    const zoneName = u.zone_name || '';
     const userLoc = (divName || regName || zoneName).toLowerCase();
 
     if (!userLoc) return false;

@@ -1,10 +1,9 @@
-const supabaseAdmin = require("../config/supabaseAdmin");
-const { dualInsert } = require("../config/dualWrite");
+const db = require("../config/rdsDb");
 
 class FsdsModel {
     async saveDynamicLog(data) {
         try {
-            const inserted = await dualInsert('fsds_logs', [data]);
+            const { data: inserted } = await db.insert('fsds_logs', data);
             return inserted?.[0]?.id;
         } catch (err) {
             console.error("FSDS Model Error:", err.message);
@@ -13,30 +12,17 @@ class FsdsModel {
     }
 
     async getLogs({ limit, offset, trainNo, locName } = {}) {
-        try {
-            let query = supabaseAdmin
-                .from('fsds_logs')
-                .select('*', { count: 'exact' });
-
-            if (trainNo) {
-                query = query.ilike('loc_name', `%${trainNo}%`);
-            }
-            if (locName) {
-                query = query.ilike('loc_name', `%${locName}%`);
-            }
-
-            query = query.order('timestamp', { ascending: false });
-
-            if (limit) query = query.limit(limit);
-            if (offset) query = query.range(offset, offset + (limit || 10000) - 1);
-
-            const { data, error } = await query;
-            if (error) throw error;
-            return data || [];
-        } catch (err) {
-            console.error("FSDS Model Get Logs Error:", err.message);
-            throw err;
-        }
+        const params = [];
+        const conditions = [];
+        if (trainNo) { params.push(`%${trainNo}%`); conditions.push(`"loc_name" ILIKE $${params.length}`); }
+        if (locName) { params.push(`%${locName}%`); conditions.push(`"loc_name" ILIKE $${params.length}`); }
+        let sql = 'SELECT * FROM "fsds_logs"';
+        if (conditions.length) sql += ` WHERE ${conditions.join(' AND ')}`;
+        sql += ' ORDER BY "timestamp" DESC';
+        if (limit) { params.push(limit); sql += ` LIMIT $${params.length}`; }
+        if (offset) { params.push(offset); sql += ` OFFSET $${params.length}`; }
+        const { rows } = await db.query(sql, params);
+        return rows || [];
     }
 }
 

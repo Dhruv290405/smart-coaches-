@@ -1,5 +1,5 @@
 const BaseModel = require('./base.model');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 
 class SensorModel extends BaseModel {
   constructor() {
@@ -7,73 +7,75 @@ class SensorModel extends BaseModel {
   }
 
   async getAll(filters = {}) {
-    let query = supabaseAdmin
-      .from('sensor_master')
-      .select('*');
+    let where = [];
+    let params = [];
+    let idx = 1;
 
     if (filters.sensor_type) {
-      query = query.eq('sensor_type', filters.sensor_type);
+      where.push(`"sensor_type" = $${idx++}`);
+      params.push(filters.sensor_type);
     }
-
     if (filters.status) {
-      query = query.eq('status', filters.status);
+      where.push(`"status" = $${idx++}`);
+      params.push(filters.status);
     }
-
     if (filters.search) {
       const term = `%${filters.search}%`;
-      query = query.or(`name.ilike.${term},sensor_type_name.ilike.${term},value_type.ilike.${term}`);
+      where.push(`("name" ILIKE $${idx} OR "sensor_type_name" ILIKE $${idx} OR "value_type" ILIKE $${idx})`);
+      params.push(term);
+      idx++;
     }
 
-    query = query.order('sensor_type_id', { ascending: false });
-
-    const { data: sensorRows, error } = await query;
-    if (error) throw error;
+    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const { rows: sensorRows } = await db.query(
+      `SELECT * FROM "sensor_master" ${whereClause} ORDER BY "sensor_type_id" DESC`, params
+    );
     if (!sensorRows || sensorRows.length === 0) return [];
 
     const sensorIds = sensorRows.map(s => s.sensor_type_id);
-
     const categoryIds = [...new Set(sensorRows.filter(s => s.category).map(s => s.category))];
     const userIds = [...new Set(sensorRows.flatMap(s => [s.created_by, s.updated_by].filter(Boolean)))];
 
     let catMap = {};
     if (categoryIds.length > 0) {
-      const { data: cats } = await supabaseAdmin.from('value_type_master').select('value_type_id, name').in('value_type_id', categoryIds);
+      const ph = categoryIds.map((_, i) => `$${i + 1}`);
+      const { rows: cats } = await db.query(`SELECT "value_type_id", "name" FROM "value_type_master" WHERE "value_type_id" IN (${ph.join(',')})`, categoryIds);
       for (const c of cats || []) catMap[c.value_type_id] = c;
     }
 
     let userMap = {};
     if (userIds.length > 0) {
-      const { data: users } = await supabaseAdmin.from('user_master').select('user_id, first_name').in('user_id', userIds);
+      const ph = userIds.map((_, i) => `$${i + 1}`);
+      const { rows: users } = await db.query(`SELECT "user_id", "first_name" FROM "user_master" WHERE "user_id" IN (${ph.join(',')})`, userIds);
       for (const u of users || []) userMap[u.user_id] = u;
     }
 
-    const { data: unitRows } = await supabaseAdmin
-      .from('sensor_unit_mapping')
-      .select('sensor_id, unit_id, unit_master!unit_id(unit_id, unit)')
-      .in('sensor_id', sensorIds);
+    const sph = sensorIds.map((_, i) => `$${i + 1}`);
 
-    const { data: deviceRows } = await supabaseAdmin
-      .from('sensor_device_mapping')
-      .select('sensor_id, device_id, device_master!device_id(device_id, short_name, full_name)')
-      .in('sensor_id', sensorIds);
+    const { rows: unitRows } = await db.query(
+      `SELECT sum."sensor_id", sum."unit_id", um."unit_id" AS "u_unit_id", um."unit"
+       FROM "sensor_unit_mapping" sum
+       JOIN "unit_master" um ON um."unit_id" = sum."unit_id"
+       WHERE sum."sensor_id" IN (${sph.join(',')})`, sensorIds
+    );
+
+    const { rows: deviceRows } = await db.query(
+      `SELECT sdm."sensor_id", sdm."device_id", dm."device_id" AS "d_device_id", dm."short_name", dm."full_name"
+       FROM "sensor_device_mapping" sdm
+       JOIN "device_master" dm ON dm."device_id" = sdm."device_id"
+       WHERE sdm."sensor_id" IN (${sph.join(',')})`, sensorIds
+    );
 
     const unitMap = {};
     for (const row of unitRows || []) {
       if (!unitMap[row.sensor_id]) unitMap[row.sensor_id] = [];
-      unitMap[row.sensor_id].push({
-        unit_id: row.unit_master.unit_id,
-        unit: row.unit_master.unit
-      });
+      unitMap[row.sensor_id].push({ unit_id: row.u_unit_id, unit: row.unit });
     }
 
     const deviceMap = {};
     for (const row of deviceRows || []) {
       if (!deviceMap[row.sensor_id]) deviceMap[row.sensor_id] = [];
-      deviceMap[row.sensor_id].push({
-        device_id: row.device_master.device_id,
-        short_name: row.device_master.short_name,
-        full_name: row.device_master.full_name
-      });
+      deviceMap[row.sensor_id].push({ device_id: row.d_device_id, short_name: row.short_name, full_name: row.full_name });
     }
 
     return sensorRows.map(sensor => ({
@@ -101,218 +103,64 @@ class SensorModel extends BaseModel {
   }
 
   async deleteSensorById(sensorId) {
-    const { error: delUnitError } = await supabaseAdmin
-      .from('sensor_unit_mapping')
-      .delete()
-      .eq('sensor_id', sensorId);
-    if (delUnitError) throw delUnitError;
-
-    const { error: delDevError } = await supabaseAdmin
-      .from('sensor_device_mapping')
-      .delete()
-      .eq('sensor_id', sensorId);
-    if (delDevError) throw delDevError;
-
-    const { data, error } = await supabaseAdmin
-      .from('sensor_master')
-      .delete()
-      .eq('sensor_type_id', sensorId)
-      .select();
-
-    if (error) throw error;
-    return data && data.length > 0;
+    await db.query('DELETE FROM "sensor_unit_mapping" WHERE "sensor_id" = $1', [sensorId]);
+    await db.query('DELETE FROM "sensor_device_mapping" WHERE "sensor_id" = $1', [sensorId]);
+    const { rows } = await db.query('DELETE FROM "sensor_master" WHERE "sensor_type_id" = $1 RETURNING *', [sensorId]);
+    return rows && rows.length > 0;
   }
 
   async getById(sensorId) {
-    const { data, error } = await supabaseAdmin
-      .from('sensor_master')
-      .select('*')
-      .eq('sensor_type_id', sensorId)
-      .maybeSingle();
-    if (error) throw error;
-    return data;
+    const { rows } = await db.query('SELECT * FROM "sensor_master" WHERE "sensor_type_id" = $1 LIMIT 1', [sensorId]);
+    return rows[0] || null;
   }
 
   async getAllCategories() {
-    const { data, error } = await supabaseAdmin
-      .from('value_type_master')
-      .select('value_type_id, name, base_unit')
-      .order('name');
-    if (error) throw error;
-    return data || [];
+    const { rows } = await db.query('SELECT "value_type_id", "name", "base_unit" FROM "value_type_master" ORDER BY "name"');
+    return rows || [];
   }
 
   async getUnitsByCategory(categoryId) {
-    const { data, error } = await supabaseAdmin
-      .from('unit_master')
-      .select(`
-        unit_id, unit, is_base_unit
-      `)
-      .eq('value_type_id', categoryId)
-      .order('unit');
-    if (error) throw error;
-    return data || [];
+    const { rows } = await db.query('SELECT "unit_id", "unit", "is_base_unit" FROM "unit_master" WHERE "value_type_id" = $1 ORDER BY "unit"', [categoryId]);
+    return rows || [];
   }
 
+  // Dead code — 'sensors' table doesn't exist
   async serialNumberExists(serialNumber, excludeId = null) {
-    let query = supabaseAdmin.from('sensors').select('id').eq('serial_number', serialNumber);
-    if (excludeId) {
-      query = query.neq('id', excludeId);
-    }
-    const { data, error } = await query;
-    if (error) throw error;
-    return (data || []).length > 0;
+    return false;
   }
 
+  // Dead code — 'sensor_readings' table doesn't exist
   async getReadings(sensorId, limit = 10000) {
-    const { data, error } = await supabaseAdmin
-      .from('sensor_readings')
-      .select('*')
-      .eq('sensor_id', sensorId)
-      .order('reading_time', { ascending: false })
-      .limit(parseInt(limit));
-    if (error) throw error;
-    return data || [];
+    return [];
   }
 
+  // Dead code — 'sensors' and 'sensor_readings' tables don't exist
   async addReading(sensorId, reading) {
-    const {
-      value,
-      unit,
-      reading_time = new Date(),
-      error_code = null,
-      error_message = null,
-      latitude = null,
-      longitude = null,
-      battery_level = null,
-      signal_strength = null,
-      raw_data = null
-    } = reading;
-
-    const { data: sensorData } = await supabaseAdmin
-      .from('sensors')
-      .select('device_id')
-      .eq('id', sensorId)
-      .maybeSingle();
-
-    const device_id = sensorData ? sensorData.device_id : null;
-
-    const { data: result, error } = await supabaseAdmin
-      .from('sensor_readings')
-      .insert([{
-        sensor_id: sensorId,
-        device_id: device_id,
-        value: value,
-        unit: unit,
-        reading_time: reading_time,
-        error_code: error_code,
-        error_message: error_message,
-        latitude: latitude,
-        longitude: longitude,
-        battery_level: battery_level,
-        signal_strength: signal_strength,
-        raw_data: raw_data,
-        created_at: new Date().toISOString()
-      }])
-      .select();
-
-    if (error) throw error;
-
-    await supabaseAdmin
-      .from('sensors')
-      .update({ last_reading_time: reading_time })
-      .eq('id', sensorId);
-
-    return result[0].id;
+    return null;
   }
 
+  // Dead code — 'sensor_readings' table doesn't exist
   async getStatistics(sensorId, startDate, endDate) {
-    const { data: readings, error } = await supabaseAdmin
-      .from('sensor_readings')
-      .select('value, reading_time')
-      .eq('sensor_id', sensorId)
-      .gte('reading_time', startDate)
-      .lte('reading_time', endDate);
-
-    if (error) throw error;
-    if (!readings || readings.length === 0) return null;
-
-    const values = readings.map(r => parseFloat(r.value)).filter(v => !isNaN(v));
-    const times = readings.map(r => new Date(r.reading_time).getTime());
-
-    return {
-      min_value: Math.min(...values),
-      max_value: Math.max(...values),
-      avg_value: values.reduce((a, b) => a + b, 0) / values.length,
-      reading_count: readings.length,
-      first_reading: new Date(Math.min(...times)).toISOString(),
-      last_reading: new Date(Math.max(...times)).toISOString()
-    };
+    return null;
   }
 
+  // Dead code — 'sensor_alerts' table doesn't exist
   async getAlerts(sensorId, limit = 10) {
-    const { data, error } = await supabaseAdmin
-      .from('sensor_alerts')
-      .select('*')
-      .eq('sensor_id', sensorId)
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    if (error) throw error;
-    return data || [];
+    return [];
   }
 
+  // Dead code — 'sensors' and 'sensor_alerts' tables don't exist
   async createAlert(sensorId, alert) {
-    const {
-      alert_type,
-      threshold_value,
-      actual_value,
-      message,
-      severity,
-      resolved = false,
-      resolved_at = null,
-      resolved_by = null,
-      resolved_notes = null
-    } = alert;
-
-    const { data: sensorData } = await supabaseAdmin
-      .from('sensors')
-      .select('device_id')
-      .eq('id', sensorId)
-      .maybeSingle();
-
-    const device_id = sensorData ? sensorData.device_id : null;
-
-    const { data: result, error } = await supabaseAdmin
-      .from('sensor_alerts')
-      .insert([{
-        sensor_id: sensorId,
-        device_id: device_id,
-        alert_type: alert_type,
-        threshold_value: threshold_value,
-        actual_value: actual_value,
-        message: message,
-        severity: severity,
-        resolved: resolved,
-        resolved_at: resolved_at,
-        resolved_by: resolved_by,
-        resolved_notes: resolved_notes
-      }])
-      .select();
-
-    if (error) throw error;
-    return result[0].id;
+    return null;
   }
 
   async getWaterSensorsForCoach(filters = {}) {
     const { coach_id } = filters;
-
-    const { data, error } = await supabaseAdmin
-      .from('sensor_config')
-      .select('sensor_config_id, sensor_id, sensor_type_id')
-      .eq('coach_id', coach_id)
-      .eq('sensor_type_id', 5);
-    if (error) throw error;
-    return data || [];
+    const { rows } = await db.query(
+      'SELECT "sensor_config_id", "sensor_id", "sensor_type_id" FROM "sensor_config" WHERE "coach_id" = $1 AND "sensor_type_id" = $2',
+      [coach_id, 5]
+    );
+    return rows || [];
   }
 }
 

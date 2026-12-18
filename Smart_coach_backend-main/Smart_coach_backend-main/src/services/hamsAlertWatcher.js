@@ -14,7 +14,7 @@
  * 2-hour dedup per device + level. Re-arm after 3 consecutive normal readings.
  */
 const supabaseOld = require('../config/supabaseOld');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const { broadcastPushNotification, UNREGISTERED_LOCATION } = require('../utils/notificationService');
 const { formatIST } = require('./brakeFaultWatcher');
 const { clearCooldown: clearSmsCooldown } = require('./smsAlert.service');
@@ -48,7 +48,7 @@ let _hamsMetaAt = 0;
 async function refreshMeta() {
   if (Date.now() - _hamsMetaAt < 10 * 60 * 1000 && _hamsMeta) return;
   try {
-    const { data } = await supabaseAdmin.from('coaches_hams').select('*');
+    const { data } = await db.query(`SELECT * FROM coaches_hams`);
     if (data && data.length > 0) {
       const reg = data.find(r => r.actual_id && r.actual_id.toLowerCase() === 'hams-m1-001') || data[0];
       _hamsMeta = {
@@ -111,13 +111,10 @@ function evaluate(row) {
 async function recentlySent(title) {
   try {
     const since = new Date(Date.now() - REMINDER_MS).toISOString();
-    const { data, error } = await supabaseAdmin
-      .from('user_notifications')
-      .select('id')
-      .eq('type', 'HOT_AXLE')
-      .eq('title', title)
-      .gte('created_at', since)
-      .limit(1);
+    const { data, error } = await db.query(
+      `SELECT id FROM user_notifications WHERE type = $1 AND title = $2 AND created_at >= $3 LIMIT 1`,
+      ['HOT_AXLE', title, since]
+    );
     if (error) return false;
     return (data || []).length > 0;
   } catch (_) {

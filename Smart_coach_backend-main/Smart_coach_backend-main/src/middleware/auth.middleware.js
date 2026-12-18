@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { errorResponse } = require('../utils/response');
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const roleModel = require('../models/role.model.js');
 
 // Short-lived cache of the resolved user (hierarchy names + approval). The app
@@ -47,20 +47,20 @@ const authenticate = async (req, res, next) => {
         return next();
       }
 
-      // Lightweight query: check user exists + is approved + get hierarchy names
-      const { data: user, error } = await supabaseAdmin
-        .from('user_master')
-        .select(`
-          user_id, email, role_id, zone_id, division_id, region_id, employee_id,
-          approval_status,
-          zone_master!left(name),
-          division_master!left(name),
-          region_master!left(name)
-        `)
-        .eq('user_id', decoded.user_id)
-        .maybeSingle();
-
-      if (error) throw error;
+      const { rows } = await db.query(`
+        SELECT u.user_id, u.email, u.role_id, u.zone_id, u.division_id, u.region_id, u.employee_id,
+               u.approval_status,
+               z.name AS zone_name,
+               d.name AS division_name,
+               r.name AS region_name
+        FROM "user_master" u
+        LEFT JOIN "zone_master" z ON z.zone_id = u.zone_id
+        LEFT JOIN "division_master" d ON d.division_id = u.division_id
+        LEFT JOIN "region_master" r ON r.region_id = u.region_id
+        WHERE u.user_id = $1
+        LIMIT 1
+      `, [decoded.user_id]);
+      const user = rows[0] || null;
       if (!user) {
         return errorResponse(res, 'User not found', 404);
       }
@@ -77,44 +77,25 @@ const authenticate = async (req, res, next) => {
         division_id: user.division_id,
         region_id: user.region_id,
         employee_id: user.employee_id,
-        zone_name: user.zone_master?.name || null,
-        division_name: user.division_master?.name || null,
-        region_name: user.region_master?.name || null
+        zone_name: user.zone_name || null,
+        division_name: user.division_name || null,
+        region_name: user.region_name || null
       };
 
-      // Fallback: resolve region_name from user_region_mapping if not set directly
       if (!req.user.region_name && req.user.region_id) {
-        const { data: reg } = await supabaseAdmin
-          .from('region_master')
-          .select('name')
-          .eq('region_id', req.user.region_id)
-          .maybeSingle();
-        if (reg) req.user.region_name = reg.name;
+        const { rows: regs } = await db.query('SELECT "name" FROM "region_master" WHERE "region_id" = $1 LIMIT 1', [req.user.region_id]);
+        if (regs[0]) req.user.region_name = regs[0].name;
       }
       if (!req.user.region_name) {
-        const { data: mappings } = await supabaseAdmin
-          .from('user_region_mapping')
-          .select('region_id')
-          .eq('user_id', req.user.user_id)
-          .limit(1);
-        if (mappings && mappings.length > 0) {
-          const { data: reg } = await supabaseAdmin
-            .from('region_master')
-            .select('name')
-            .eq('region_id', mappings[0].region_id)
-            .maybeSingle();
-          if (reg) req.user.region_name = reg.name;
+        const { rows: mappings } = await db.query('SELECT "region_id" FROM "user_region_mapping" WHERE "user_id" = $1 LIMIT 1', [req.user.user_id]);
+        if (mappings[0]) {
+          const { rows: regs } = await db.query('SELECT "name" FROM "region_master" WHERE "region_id" = $1 LIMIT 1', [mappings[0].region_id]);
+          if (regs[0]) req.user.region_name = regs[0].name;
         }
       }
-
-      // Fallback: resolve division_name directly
       if (!req.user.division_name && req.user.division_id) {
-        const { data: div } = await supabaseAdmin
-          .from('division_master')
-          .select('name')
-          .eq('division_id', req.user.division_id)
-          .maybeSingle();
-        if (div) req.user.division_name = div.name;
+        const { rows: divs } = await db.query('SELECT "name" FROM "division_master" WHERE "division_id" = $1 LIMIT 1', [req.user.division_id]);
+        if (divs[0]) req.user.division_name = divs[0].name;
       }
       setCachedUser(user.user_id, req.user);
       next();

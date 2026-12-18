@@ -1,4 +1,4 @@
-const supabaseAdmin = require('../config/supabaseAdmin');
+const db = require('../config/rdsDb');
 const { successResponse, errorResponse } = require('../utils/response');
 
 const DEFAULT_DIVISION_MODULES = {
@@ -50,16 +50,9 @@ async function loadRemoteOverrides() {
 
   // Optional Supabase-backed config table (`app_ui_config`); silently ignored if absent.
   try {
-    const { data, error } = await supabaseAdmin
-      .from('app_ui_config')
-      .select('config_json')
-      .eq('is_active', true)
-      .order('updated_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!error && data && data.config_json && typeof data.config_json === 'object') {
-      overrides = { ...overrides, ...data.config_json };
+    const { rows } = await db.query('SELECT "config_json" FROM "app_ui_config" WHERE "is_active" = true ORDER BY "updated_at" DESC LIMIT 1');
+    if (rows[0] && rows[0].config_json && typeof rows[0].config_json === 'object') {
+      overrides = { ...overrides, ...rows[0].config_json };
     }
   } catch (_) {
     // Table may not exist yet; defaults remain active.
@@ -117,14 +110,10 @@ exports.getDynamicModuleData = async (req, res) => {
 
     // Optional per-module table (`app_ui_modules`) lookup if configured in Supabase.
     try {
-      const { data, error } = await supabaseAdmin
-        .from('app_ui_modules')
-        .select('title, subtitle, payload_json')
-        .eq('module_key', moduleKey)
-        .eq('is_active', true)
-        .maybeSingle();
+      const { rows } = await db.query('SELECT "title", "subtitle", "payload_json" FROM "app_ui_modules" WHERE "module_key" = $1 AND "is_active" = true LIMIT 1', [moduleKey]);
+      const data = rows[0] || null;
 
-      if (!error && data && data.payload_json) {
+      if (data && data.payload_json) {
         return successResponse(res, 'Dynamic module loaded', {
           moduleKey,
           title: data.title || configured?.title || moduleKey,
