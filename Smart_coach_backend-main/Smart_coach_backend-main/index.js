@@ -82,6 +82,7 @@ app.use('/smart_coach_api/api/diesel', require('./src/routes/diesel.routes'));
 app.use('/smart_coach_api/api/service-requests', require('./src/routes/serviceRequest.routes'));
 app.use('/smart_coach_api/api/hardware-issues', require('./src/routes/hardwareIssue.routes'));
 app.use('/smart_coach_api/api/reports', require('./src/routes/reports.routes'));
+app.use('/smart_coach_api/api/archive', require('./src/routes/archive.routes'));
 app.use('/smart_coach_api/api', require('./src/routes/uiConfig.routes'));
 
 app.get('/smart-coach-privacy-policy.html', (req, res) => {
