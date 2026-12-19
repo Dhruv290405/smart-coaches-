@@ -17,7 +17,6 @@
  *  - user_notifications is checked so the same alert is not resent within 2 h.
  *  - Blocked coaches (acp blocked list) are ignored.
  */
-const acpSupabase = require('../config/supabaseAcp');
 const db = require('../config/rdsDb');
 const AcpModel = require('../models/acpModel');
 const { broadcastPushNotification } = require('../utils/notificationService');
@@ -149,22 +148,16 @@ async function processRows(rows, prime = false) {
 async function seed() {
   // Record the latest count per asset silently, so a restart/deploy does not
   // re-alert latched counts; only rises after startup alert.
-  const { data, error } = await acpSupabase
-    .from(TABLE)
-    .select(SELECT_COLS)
-    .order('id', { ascending: false })
-    .limit(SEED_ROWS);
-  if (error) throw error;
+  const { rows: data } = await db.query(
+    `SELECT ${SELECT_COLS} FROM "${TABLE}" ORDER BY "id" DESC LIMIT $1`,
+    [SEED_ROWS]
+  );
   const rows = (data || []).reverse();
   if (rows.length === 0) { _lastId = 0; return; }
   await processRows(rows, true);
 }
 
 async function startAcpAlertWatcher() {
-  if (!acpSupabase) {
-    console.warn('[AcpAlertWatcher] ACP Supabase not configured. Skipping watcher.');
-    return;
-  }
   console.log('📡 [AcpAlertWatcher] Starting ACP alert watcher...');
   await refreshBlocked();
   try {
@@ -181,13 +174,10 @@ async function startAcpAlertWatcher() {
     try {
       await refreshBlocked();
       if (_lastId == null) { await seed(); return; }
-      const { data, error } = await acpSupabase
-        .from(TABLE)
-        .select(SELECT_COLS)
-        .gt('id', _lastId)
-        .order('id', { ascending: true })
-        .limit(BATCH_LIMIT);
-      if (error) throw error;
+      const { rows: data } = await db.query(
+        `SELECT ${SELECT_COLS} FROM "${TABLE}" WHERE "id" > $1 ORDER BY "id" ASC LIMIT $2`,
+        [_lastId, BATCH_LIMIT]
+      );
       await processRows(data || []);
     } catch (err) {
       console.error('[AcpAlertWatcher] Poll error:', err.message);

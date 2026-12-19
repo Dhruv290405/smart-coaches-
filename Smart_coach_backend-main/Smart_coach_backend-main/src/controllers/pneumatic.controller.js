@@ -1,23 +1,22 @@
 const Pneumatic = require('../models/pneumatic.model');
-const supabase = require('../config/supabaseOld');
 const db = require('../config/rdsDb');
-const { dualInsert } = require('../config/dualWrite');
 const { generatePneumaticHistoryPdf, generatePneumaticFaultsPdf, mapDeviceId } = require('../utils/pneumaticPdfGenerator');
 const rbac = require('../utils/rbac');
-const OLD_BACKEND = 'https://smart-coach-api-production.up.railway.app';
 
-async function forwardToOldBackend(req, res, path) {
+// Project 2's coaches_railway now lives in RDS as "p2_coaches_railway" (RDS already
+// had a Project 1 table named "coaches_railway"). Fall back to Project 1's table,
+// then to the hardcoded device map, matching the pre-migration 3-tier cascade.
+async function fetchCoachRows(columns) {
+    const colList = columns.map(c => `"${c}"`).join(', ');
     try {
-        const queryString = req.url.split('?')[1] || '';
-        const url = `${OLD_BACKEND}/smart_coach_api/api${path}${queryString ? '?' + queryString : ''}`;
-        const headers = {};
-        if (req.headers.authorization) headers['Authorization'] = req.headers.authorization;
-        const response = await fetch(url, { headers });
-        const data = await response.json();
-        return res.status(response.status).json(data);
-    } catch (err) {
-        console.error(`Forward to old backend failed for ${path}:`, err.message);
-        return res.status(502).json({ success: false, error: 'Backend fallback failed' });
+        const { rows } = await db.query(`SELECT ${colList} FROM "p2_coaches_railway"`);
+        if (rows && rows.length > 0) return rows;
+    } catch (e) { /* ignore */ }
+    try {
+        const { rows } = await db.query(`SELECT ${colList} FROM "coaches_railway"`);
+        return rows || [];
+    } catch (e) {
+        return [];
     }
 }
 
@@ -59,23 +58,24 @@ exports.receiveData = async (req, res) => {
         };
 
         let insertedId = null;
-        if (supabase) {
-            const { data: insOld, error: errOld } = await supabase.from('bpc_pressure').insert([bpcRow]).select();
-            if (errOld) console.error("[bpc_pressure insert error]:", errOld.message);
-            else if (insOld?.[0]?.id) insertedId = insOld[0].id;
+        try {
+            const insOld = await db.insert('bpc_pressure', bpcRow);
+            if (insOld?.data?.[0]?.id) insertedId = insOld.data[0].id;
+        } catch (errOld) {
+            console.error("[bpc_pressure insert error]:", errOld.message);
         }
 
         try {
             const insNew = await db.insert('pressure_logs', pressureLogsRow);
-            if (!insertedId && insNew?.[0]?.id) insertedId = insNew[0].id;
+            if (!insertedId && insNew?.data?.[0]?.id) insertedId = insNew.data[0].id;
         } catch (errNew) {
             console.error("[pressure_logs insert error]:", errNew.message);
         }
 
         if (global._io) {
-            global._io.emit('pneumatic:update', { 
-                ...bpcRow, 
-                id: insertedId 
+            global._io.emit('pneumatic:update', {
+                ...bpcRow,
+                id: insertedId
             });
         }
 
@@ -93,11 +93,8 @@ exports.getBreakBindingData = async (req, res) => {
             message: "No brake binding data found or access restricted for your location"
         });
     }
-    if (!supabase) {
-        return forwardToOldBackend(req, res, '/pneumatic/status');
-    }
     try {
-        let filterDeviceId = req.query.deviceId || null; 
+        let filterDeviceId = req.query.deviceId || null;
         const fromDate = req.query.from_date || null;
         const toDate = req.query.to_date || null;
 
@@ -117,53 +114,31 @@ exports.getBreakBindingData = async (req, res) => {
         if (!readings || readings.length === 0) {
             if (!filterDeviceId && req.user && !rbac.isUnrestrictedUser(req.user)) {
                 const userLoc = rbac.getUserLocation(req.user);
-                if (userLoc && supabase) {
-                    const { data: devs } = await supabase
-                        .from('coaches_railway')
-                        .select('device_id')
-                        .ilike('Location', userLoc)
-                        .limit(1);
-                    if (devs && devs.length === 0) {
-                        const { rows: devs2 } = await db.query(
-                            `SELECT device_id FROM coaches_railway WHERE LOWER("Location") = LOWER($1) LIMIT 1`, [userLoc]
-                        );
-                        if (devs2 && devs2.length > 0) filterDeviceId = devs2[0].device_id;
-                    } else if (devs && devs.length > 0) {
-                        filterDeviceId = devs[0].device_id;
-                    }
+                if (userLoc) {
+                    const devs = await fetchCoachRows(['device_id', 'Location']);
+                    const match = (devs || []).find(d => String(d.Location || '').toLowerCase() === String(userLoc).toLowerCase());
+                    if (match) filterDeviceId = match.device_id;
                 }
             }
             if (filterDeviceId) {
                 const activeDeviceId = filterDeviceId;
-            let eventQuery = supabase.from('event_publish')
-                .select('id, timestamp, event_status, coach_no, event_message')
-                .eq('device_id', activeDeviceId)
-                .order('timestamp', { ascending: false })
-                .limit(historyLimit);
-            let faultQuery = supabase.from('brake_fault_event')
-                .select('device_id, fault_name, timestamp, event_message')
-                .eq('device_id', activeDeviceId)
-                .order('timestamp', { ascending: false })
-                .limit(historyLimit);
-                const [evtResult, fltResult] = await Promise.all([eventQuery, faultQuery]);
 
-                let evtData = evtResult;
-                let fltData = fltResult;
-
-                if (evtResult.error) {
+                let evtData = { data: [] };
+                let fltData = { data: [] };
+                try {
                     const { rows } = await db.query(
-                        `SELECT id, timestamp, event_status, coach_no, event_message FROM event_publish WHERE device_id = $1 ORDER BY timestamp DESC LIMIT $2`,
+                        `SELECT id, timestamp, event_status, coach_no, event_message FROM "event_publish" WHERE device_id = $1 ORDER BY timestamp DESC LIMIT $2`,
                         [activeDeviceId, historyLimit]
                     );
                     evtData = { data: rows };
-                }
-                if (fltResult.error) {
+                } catch (e) { /* ignore */ }
+                try {
                     const { rows } = await db.query(
-                        `SELECT device_id, fault_name, timestamp, event_message FROM brake_fault_event WHERE device_id = $1 ORDER BY timestamp DESC LIMIT $2`,
+                        `SELECT device_id, fault_name, timestamp, event_message FROM "brake_fault_event" WHERE device_id = $1 ORDER BY timestamp DESC LIMIT $2`,
                         [activeDeviceId, historyLimit]
                     );
                     fltData = { data: rows };
-                }
+                } catch (e) { /* ignore */ }
 
                 return res.status(200).json({
                     success: true,
@@ -174,9 +149,9 @@ exports.getBreakBindingData = async (req, res) => {
                     lastUpdated: new Date().toISOString()
                 });
             }
-            return res.status(404).json({ 
-                success: false, 
-                message: filterDeviceId ? `No data found for device: ${filterDeviceId}` : "No data found or access restricted" 
+            return res.status(404).json({
+                success: false,
+                message: filterDeviceId ? `No data found for device: ${filterDeviceId}` : "No data found or access restricted"
             });
         }
 
@@ -185,8 +160,8 @@ exports.getBreakBindingData = async (req, res) => {
             const frequencyMap = {};
             let maxFreq = 0;
             let mostFrequentValue = readings[0][sensorKey];
-            const analysisSet = readings.slice(0, 7); 
-            
+            const analysisSet = readings.slice(0, 7);
+
             analysisSet.forEach((r) => {
                 const val = parseFloat(r[sensorKey]).toFixed(1);
                 frequencyMap[val] = (frequencyMap[val] || 0) + 1;
@@ -198,7 +173,7 @@ exports.getBreakBindingData = async (req, res) => {
 
             const latestVal = parseFloat(readings[0][sensorKey]).toFixed(1);
             if (latestVal !== mostFrequentValue && maxFreq >= 2) {
-                return mostFrequentValue; 
+                return mostFrequentValue;
             }
             return readings[0][sensorKey];
         };
@@ -227,63 +202,24 @@ exports.getBreakBindingData = async (req, res) => {
         const prevData = lastData;
         const activeDeviceId = filterDeviceId || finalData.device_id;
 
-        let coachQuery = supabase.from('coaches_railway')
-            .select('technical_id, coach_no, Train_no, Location')
-            .eq('device_id', activeDeviceId);
-
-        let { data: dbCoach } = await coachQuery.maybeSingle();
-
-        if (!dbCoach) {
+        let dbCoach = null;
+        try {
             const { rows: fbRows } = await db.query(
-                `SELECT technical_id, coach_no, "Train_no", "Location" FROM coaches_railway WHERE device_id = $1 LIMIT 1`,
+                `SELECT technical_id, coach_no, "Train_no", "Location" FROM "p2_coaches_railway" WHERE device_id = $1 LIMIT 1`,
                 [activeDeviceId]
             );
             if (fbRows && fbRows.length > 0) dbCoach = fbRows[0];
+        } catch (e) { /* ignore */ }
+
+        if (!dbCoach) {
+            try {
+                const { rows: fbRows } = await db.query(
+                    `SELECT technical_id, coach_no, "Train_no", "Location" FROM "coaches_railway" WHERE device_id = $1 LIMIT 1`,
+                    [activeDeviceId]
+                );
+                if (fbRows && fbRows.length > 0) dbCoach = fbRows[0];
+            } catch (e) { /* ignore */ }
         }
-
-        if (filterDeviceId && !dbCoach) {
-            const deviceMapping = {
-                'SCBB NP001': { technical_id: 'NP001', coach_no: 'NP1', Train_no: 'NAGPUR01', Location: 'Nagpur' },
-                'SCBB NP002': { technical_id: 'NP002', coach_no: 'NP2', Train_no: 'NAGPUR01', Location: 'Nagpur' },
-                'SCBB NP003': { technical_id: 'NP003', coach_no: 'NP3', Train_no: 'NAGPUR01', Location: 'Nagpur' },
-                'Raspberry4_5': { technical_id: '19771', coach_no: 'B2', Train_no: '12345', Location: 'Nagpur' },
-                'Raspberry4_6': { technical_id: '226965', coach_no: 'C3', Train_no: '12069', Location: 'Nagpur' },
-                'Raspberry4_4': { technical_id: '231035', coach_no: 'M3', Train_no: '13071', Location: 'Kolkata' },
-                'Raspberry4_1': { technical_id: '231545', coach_no: 'S4', Train_no: '13277', Location: 'Jaipur' },
-                'Raspberry4_2': { technical_id: '193431', coach_no: 'S3', Train_no: '12578', Location: 'Howrah' },
-                'Raspberry4_3': { technical_id: '197832', coach_no: 'D3', Train_no: '65214', Location: 'Howrah' }
-            };
-            dbCoach = deviceMapping[activeDeviceId] || null;
-        }
-
-        let eventQuery = supabase.from('event_publish')
-            .select('id, timestamp, event_status, coach_no, bp, bc, event_message')
-            .eq('device_id', activeDeviceId)
-            .order('timestamp', { ascending: false })
-            .limit(historyLimit);
-
-        let faultQuery = supabase.from('brake_fault_event')
-            .select('device_id, fault_name, timestamp, event_message')
-            .eq('device_id', activeDeviceId)
-            .order('timestamp', { ascending: false })
-            .limit(historyLimit);
-
-
-        if (fromDate) {
-            const start = `${fromDate}T00:00:00`;
-            eventQuery = eventQuery.gte('timestamp', start);
-            faultQuery = faultQuery.gte('timestamp', start);
-        }
-        if (toDate) {
-            const end = `${toDate}T23:59:59`;
-            eventQuery = eventQuery.lte('timestamp', end);
-            faultQuery = faultQuery.lte('timestamp', end);
-        }
-
-        const [eventData, faultData] = await Promise.all([
-            eventQuery,
-            faultQuery
-        ]);
 
         const deviceMapping = {
             'SCBB NP001': { technical_id: 'NP001', coach_no: 'NP1', Train_no: 'NAGPUR01', Location: 'Nagpur' },
@@ -296,6 +232,49 @@ exports.getBreakBindingData = async (req, res) => {
             'Raspberry4_2': { technical_id: '193431', coach_no: 'S3', Train_no: '12578', Location: 'Howrah' },
             'Raspberry4_3': { technical_id: '197832', coach_no: 'D3', Train_no: '65214', Location: 'Howrah' }
         };
+
+        if (filterDeviceId && !dbCoach) {
+            dbCoach = deviceMapping[activeDeviceId] || null;
+        }
+
+        const eventParams = [activeDeviceId];
+        const eventConds = ['device_id = $1'];
+        const faultParams = [activeDeviceId];
+        const faultConds = ['device_id = $1'];
+
+        if (fromDate) {
+            const start = `${fromDate}T00:00:00`;
+            eventParams.push(start); eventConds.push(`timestamp >= $${eventParams.length}`);
+            faultParams.push(start); faultConds.push(`timestamp >= $${faultParams.length}`);
+        }
+        if (toDate) {
+            const end = `${toDate}T23:59:59`;
+            eventParams.push(end); eventConds.push(`timestamp <= $${eventParams.length}`);
+            faultParams.push(end); faultConds.push(`timestamp <= $${faultParams.length}`);
+        }
+        eventParams.push(historyLimit);
+        faultParams.push(historyLimit);
+
+        let eventRows = [];
+        let faultRows = [];
+        try {
+            const r = await db.query(
+                `SELECT id, timestamp, event_status, coach_no, bp, bc, event_message FROM "event_publish" WHERE ${eventConds.join(' AND ')} ORDER BY timestamp DESC LIMIT $${eventParams.length}`,
+                eventParams
+            );
+            eventRows = r.rows;
+        } catch (e) { /* ignore */ }
+        try {
+            const r = await db.query(
+                `SELECT device_id, fault_name, timestamp, event_message FROM "brake_fault_event" WHERE ${faultConds.join(' AND ')} ORDER BY timestamp DESC LIMIT $${faultParams.length}`,
+                faultParams
+            );
+            faultRows = r.rows;
+        } catch (e) { /* ignore */ }
+
+        const eventData = { data: eventRows };
+        const faultData = { data: faultRows };
+
         const fallback = deviceMapping[activeDeviceId] || {};
 
         const finalCoachInfo = {
@@ -313,14 +292,14 @@ exports.getBreakBindingData = async (req, res) => {
 
         const lastSeen = new Date(finalData.timestamp);
         const now = new Date();
-        const timeDiff = Math.max((lastSeen - new Date(prevData.timestamp)) / 1000, 1); 
+        const timeDiff = Math.max((lastSeen - new Date(prevData.timestamp)) / 1000, 1);
         const bpDropRate = (prevBP - bp) / timeDiff;
 
         let detectedState = finalData.brake_status || 'Normal';
         if ((now - lastSeen) > 300000) detectedState = 'Sensor Offline';
 
-        let newAlerts = { 
-            binding_residual: (bc > 0.1 && bp >= 4.8) ? 'red' : 'green', 
+        let newAlerts = {
+            binding_residual: (bc > 0.1 && bp >= 4.8) ? 'red' : 'green',
             binding_severe: (bc >= 3.1) ? 'warning' : 'green',
             leakage: (bc <= 0.1 && (bp <= 4.8 || fp <= 5.8)) ? 'warning' : 'green',
             cr_overcharge: (cr >= 5.2) ? 'red' : 'green',
@@ -348,7 +327,7 @@ exports.getBreakBindingData = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            context: { 
+            context: {
                 deviceId: activeDeviceId,
                 technical_id: finalCoachInfo.technical_id,
                 coach_no: finalCoachInfo.coach_no,
@@ -368,14 +347,14 @@ exports.getBreakBindingData = async (req, res) => {
             recentEvents: (eventData.data || []).map(evt => ({
                 id: evt.id,
                 time: evt.timestamp,
-                status: evt.event_status || "LOG", 
+                status: evt.event_status || "LOG",
                 coach: evt.coach_no || finalCoachInfo.coach_no,
                 bp: evt.bp, bc: evt.bc,
                 reason: evt.event_message || "System Log"
             })),
             activeFaults: (faultData.data || []).map(f => ({
-                deviceId: f.device_id, 
-                type: f.fault_name || "System Fault", 
+                deviceId: f.device_id,
+                type: f.fault_name || "System Fault",
                 severity: "High",
                 description: f.event_message || f.fault_name,
                 timestamp: f.timestamp
@@ -385,7 +364,7 @@ exports.getBreakBindingData = async (req, res) => {
                 data: readings.slice(0, historyLimit).map(row => ({
                     timestamp: row.timestamp,
                     device_id: row.device_id,
-                    location: row.Location || row.location || finalCoachInfo.location, 
+                    location: row.Location || row.location || finalCoachInfo.location,
                     train_no: row.Train_no || row.train_no || finalCoachInfo.Train_no,
                     coach_no: row.coach_no,
                     bp: row.bp,
@@ -416,41 +395,11 @@ exports.getCoachesByLocation = async (req, res) => {
             data: []
         });
     }
-    if (!supabase) {
-        const deviceMapping = {
-            'SCBB NP001': { technical_id: 'NP001', coach_no: 'NP1', Train_no: 'NAGPUR01', location: 'Nagpur' },
-            'SCBB NP002': { technical_id: 'NP002', coach_no: 'NP2', Train_no: 'NAGPUR01', location: 'Nagpur' },
-            'SCBB NP003': { technical_id: 'NP003', coach_no: 'NP3', Train_no: 'NAGPUR01', location: 'Nagpur' },
-            'Raspberry4_4': { technical_id: '231035', coach_no: 'M3', Train_no: '13071', location: 'Kolkatta' },
-            'Raspberry4_1': { technical_id: '231545', coach_no: 'S4', Train_no: '13277', location: 'Jaipur' },
-            'Raspberry4_2': { technical_id: '234534', coach_no: 'S3', Train_no: '12578', location: 'Jaipur' },
-            'Raspberry4_3': { technical_id: '211245', coach_no: 'S2', Train_no: '65214', location: 'Jaipur' }
-        };
-        const userLoc = (req.user?.division_name || req.user?.region_name || '').toLowerCase();
-        const filtered = Object.entries(deviceMapping).filter(([_, info]) =>
-            !userLoc || info.location.toLowerCase() === userLoc
-        );
-        const data = filtered.map(([deviceId, info], idx) => ({
-            id: idx + 1,
-            technical_id: info.technical_id,
-            coach_no: info.coach_no,
-            device_id: deviceId,
-            Train_no: info.Train_no,
-            Location: info.location,
-            Actual_id: info.technical_id
-        }));
-        return res.status(200).json({
-            success: true,
-            message: `Coaches fetched (fallback) for location: ${userLoc || 'all'}`,
-            count: data.length,
-            data
-        });
-    }
     try {
         if (!req.user) {
-            return res.status(401).json({ 
-                success: false, 
-                message: "Unauthorized: User details not found in token" 
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized: User details not found in token"
             });
         }
 
@@ -486,26 +435,25 @@ exports.getCoachesByLocation = async (req, res) => {
             );
         };
 
-        const COACH_COLUMNS =
-            'id, technical_id, coach_no, device_id, Train_no, Location, Actual_id';
+        const COACH_COLUMNS = ['id', 'technical_id', 'coach_no', 'device_id', 'Train_no', 'Location', 'Actual_id'];
 
-        // Try Project 2 (supabaseOld) first
+        // Try Project 2 data (now in RDS as p2_coaches_railway) first
         let coaches = [];
-        const { data: coachesOld, error } = await supabase
-            .from('coaches_railway')
-            .select(COACH_COLUMNS);
+        let coachesP2 = [];
+        try {
+            const { rows } = await db.query(`SELECT ${COACH_COLUMNS.map(c => `"${c}"`).join(', ')} FROM "p2_coaches_railway"`);
+            coachesP2 = rows || [];
+        } catch (e) { /* ignore */ }
 
-        if (error) throw error;
-
-        const coachesOldFiltered = (coachesOld || []).filter(
+        const coachesOldFiltered = coachesP2.filter(
             (c) => unrestricted || matchesLocation(c.Location)
         );
         if (coachesOldFiltered.length > 0) {
             coaches = coachesOldFiltered;
         } else {
-            // Fallback: try RDS (was Project 1)
-            const coachesAdmin = await db.select('coaches_railway', COACH_COLUMNS.split(',').map(c => c.trim()));
-            const coachesAdminFiltered = (coachesAdmin || []).filter(
+            // Fallback: Project 1's coaches_railway
+            const coachesAdmin = await db.select('coaches_railway', { columns: COACH_COLUMNS });
+            const coachesAdminFiltered = (coachesAdmin.data || []).filter(
                 (c) => unrestricted || matchesLocation(c.Location)
             );
             if (coachesAdminFiltered.length > 0) {
@@ -572,9 +520,9 @@ exports.getCoachesByLocation = async (req, res) => {
 
     } catch (err) {
         console.error("Error in getCoachesByLocation:", err.message);
-        return res.status(500).json({ 
-            success: false, 
-            error: err.message 
+        return res.status(500).json({
+            success: false,
+            error: err.message
         });
     }
 };
@@ -607,14 +555,7 @@ exports.exportHistoryPdf = async (req, res) => {
 
         let coachLookup = {};
         try {
-            let coachRows;
-            if (supabase) {
-                const { data } = await supabase.from('coaches_railway')
-                    .select('device_id, Train_no, Location, coach_no');
-                coachRows = data;
-            } else {
-                coachRows = await db.select('coaches_railway', ['device_id', 'Train_no', 'Location', 'coach_no']);
-            }
+            const coachRows = await fetchCoachRows(['device_id', 'Train_no', 'Location', 'coach_no']);
             if (coachRows) {
                 for (const c of coachRows) {
                     if (c.device_id) coachLookup[c.device_id] = c;
@@ -673,24 +614,32 @@ exports.exportFaultsPdf = async (req, res) => {
         const toDate   = req.query.to_date   || null;
         const deviceId = req.query.deviceId  || null;
         const reqLimit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50000, 1), 50000);
-        if (!supabase) return res.status(503).json({ success: false, message: 'Database unavailable' });
-        let faultQuery = supabase.from('brake_fault_event')
-            .select('device_id, fault_name, timestamp, event_message')
-            .order('timestamp', { ascending: false })
-            .limit(reqLimit);
-        if (deviceId) faultQuery = faultQuery.eq('device_id', deviceId);
-        if (fromDate)  faultQuery = faultQuery.gte('timestamp', `${fromDate}T00:00:00`);
-        if (toDate)    faultQuery = faultQuery.lte('timestamp', `${toDate}T23:59:59`);
+
+        const params = [];
+        const conds = [];
+        if (deviceId) { params.push(deviceId); conds.push(`device_id = $${params.length}`); }
+        if (fromDate) { params.push(`${fromDate}T00:00:00`); conds.push(`timestamp >= $${params.length}`); }
+        if (toDate) { params.push(`${toDate}T23:59:59`); conds.push(`timestamp <= $${params.length}`); }
+
         if (req.user && !rbac.isUnrestrictedUser(req.user)) {
             const userLoc = rbac.getUserLocation(req.user);
             if (!userLoc) return res.status(403).json({ success: false, message: 'No location mapped' });
-            const { data: devRows } = await supabase.from('coaches_railway').select('device_id').ilike('Location', userLoc);
-            const allowedIds = (devRows || []).map((d) => d.device_id).filter(Boolean);
+            const devRows = await fetchCoachRows(['device_id', 'Location']);
+            const allowedIds = (devRows || [])
+                .filter(d => String(d.Location || '').toLowerCase().includes(String(userLoc).toLowerCase()) || String(userLoc).toLowerCase().includes(String(d.Location || '').toLowerCase()))
+                .map((d) => d.device_id)
+                .filter(Boolean);
             if (allowedIds.length === 0) return res.status(404).json({ success: false, message: 'No data for your location' });
-            faultQuery = faultQuery.in('device_id', allowedIds);
+            const ph = allowedIds.map(d => { params.push(d); return `$${params.length}`; });
+            conds.push(`device_id IN (${ph.join(', ')})`);
         }
-        const { data: faults, error } = await faultQuery;
-        if (error) throw error;
+
+        let sql = `SELECT device_id, fault_name, timestamp, event_message FROM "brake_fault_event"`;
+        if (conds.length) sql += ` WHERE ${conds.join(' AND ')}`;
+        params.push(reqLimit);
+        sql += ` ORDER BY timestamp DESC LIMIT $${params.length}`;
+
+        const { rows: faults } = await db.query(sql, params);
         if (!faults || faults.length === 0) return res.status(404).json({ success: false, message: 'No fault data found' });
         for (const f of faults) {
             if (f.device_id) f.device_id = mapDeviceId(f.device_id);

@@ -1,4 +1,3 @@
-const supabaseOld = require('../config/supabaseOld');
 const db = require('../config/rdsDb');
 const { saveInAppNotificationForAllUsers, UNREGISTERED_LOCATION } = require('../utils/notificationService');
 
@@ -30,11 +29,9 @@ async function refreshCoachCache() {
     // RDS (was supabaseAdmin)
     const { data: rdsRows } = await db.query(`SELECT device_id, technical_id, coach_no, "Train_no", "Location" FROM coaches_railway`);
     if (rdsRows) rdsRows.forEach((c) => { if (c.device_id) _coachCache.set(c.device_id, c); });
-    // Project 2 (supabaseOld) — still on Supabase
-    if (supabaseOld) {
-      const { data: oldRows } = await supabaseOld.from('coaches_railway').select('device_id, technical_id, coach_no, Train_no, Location');
-      if (oldRows) oldRows.forEach((c) => { if (c.device_id) _coachCache.set(c.device_id, c); });
-    }
+    // Project 2 — now in RDS as p2_coaches_railway (renamed to avoid clash with Project 1's coaches_railway)
+    const { rows: oldRows } = await db.query(`SELECT device_id, technical_id, coach_no, "Train_no", "Location" FROM p2_coaches_railway`);
+    if (oldRows) oldRows.forEach((c) => { if (c.device_id) _coachCache.set(c.device_id, c); });
     _coachCacheLastUpdated = now;
   } catch (err) {
     console.error('[BrakeFaultWatcher] Error caching coaches:', err.message);
@@ -72,20 +69,11 @@ function resolveCoachInfo(deviceId, rawCoachNo) {
 }
 
 async function startBrakeFaultWatcher() {
-  if (!supabaseOld) {
-    console.warn('[BrakeFaultWatcher] supabaseOld not configured. Skipping watcher.');
-    return;
-  }
-
   console.log('📡 [BrakeFaultWatcher] Initializing 24/7 background brake fault watcher...');
   await refreshCoachCache();
 
   try {
-    const { data: latest } = await supabaseOld
-      .from('brake_fault_event')
-      .select('id')
-      .order('id', { ascending: false })
-      .limit(1);
+    const { rows: latest } = await db.query(`SELECT id FROM brake_fault_event ORDER BY id DESC LIMIT 1`);
     if (latest && latest.length > 0) {
       _lastProcessedFaultId = latest[0].id;
       console.log(`[BrakeFaultWatcher] Synced with latest brake_fault_event ID: ${_lastProcessedFaultId}`);
@@ -98,26 +86,22 @@ async function startBrakeFaultWatcher() {
   setInterval(async () => {
     try {
       if (_lastProcessedFaultId == null) {
-        const { data: latest } = await supabaseOld
-          .from('brake_fault_event')
-          .select('id')
-          .order('id', { ascending: false })
-          .limit(1);
+        const { rows: latest } = await db.query(`SELECT id FROM brake_fault_event ORDER BY id DESC LIMIT 1`);
         if (latest && latest.length > 0) _lastProcessedFaultId = latest[0].id;
         return;
       }
 
       await refreshCoachCache();
 
-      const { data: newFaults, error } = await supabaseOld
-        .from('brake_fault_event')
-        .select('*')
-        .gt('id', _lastProcessedFaultId)
-        .order('id', { ascending: true })
-        .limit(20);
-
-      if (error) {
-        console.error('[BrakeFaultWatcher] Error checking new faults:', error.message);
+      let newFaults;
+      try {
+        const result = await db.query(
+          `SELECT * FROM brake_fault_event WHERE id > $1 ORDER BY id ASC LIMIT 20`,
+          [_lastProcessedFaultId]
+        );
+        newFaults = result.rows;
+      } catch (err) {
+        console.error('[BrakeFaultWatcher] Error checking new faults:', err.message);
         return;
       }
 

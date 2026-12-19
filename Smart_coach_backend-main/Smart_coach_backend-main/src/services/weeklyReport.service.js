@@ -1,8 +1,6 @@
 const ExcelJS = require('exceljs');
 const PDFDocument = require('pdfkit');
 const db = require('../config/rdsDb');
-const supabaseOld = require('../config/supabaseOld');
-const supabaseAcp = require('../config/supabaseAcp');
 const rbac = require('../utils/rbac');
 const {
   computeOdourIndex,
@@ -127,8 +125,129 @@ function withTimeout(promise, ms = 30000) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function quoteIdent(ident) {
+  return `"${ident}"`;
+}
+
+// Translates a PostgREST-style `.or()` filter string (e.g. "a.gt.1,b.gt.2") into
+// a parameterized SQL OR clause. Only used for the odour alert-candidate filter.
+function translateOrFilter(filterStr, params) {
+  const OP_MAP = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+  const parts = filterStr.split(',').map((part) => {
+    const [col, op, ...rest] = part.split('.');
+    const rawVal = rest.join('.');
+    const sqlOp = OP_MAP[op];
+    if (!sqlOp) throw new Error(`Unsupported or() filter operator: ${op}`);
+    const val = rawVal !== '' && !Number.isNaN(Number(rawVal)) ? Number(rawVal) : rawVal;
+    params.push(val);
+    return `${quoteIdent(col)} ${sqlOp} $${params.length}`;
+  });
+  return `(${parts.join(' OR ')})`;
+}
+
+// Minimal Supabase-style chainable query builder backed by RDS (Postgres).
+// Lets the existing `applyFilters(query)` closures below (written against the
+// Supabase JS client) keep working unchanged against the single RDS instance.
+function rdsFrom(table) {
+  const state = {
+    table,
+    columns: '*',
+    countMode: false,
+    conditions: [],
+    params: [],
+    orderCol: null,
+    orderAsc: true,
+    rangeFrom: null,
+    rangeTo: null,
+  };
+
+  function pushCondition(col, op, val) {
+    state.params.push(val);
+    state.conditions.push(`${quoteIdent(col)} ${op} $${state.params.length}`);
+    return builder;
+  }
+
+  async function run() {
+    try {
+      const where = state.conditions.length ? ` WHERE ${state.conditions.join(' AND ')}` : '';
+      if (state.countMode) {
+        const sql = `SELECT COUNT(*)::int AS cnt FROM ${quoteIdent(state.table)}${where}`;
+        const { rows } = await db.query(sql, state.params);
+        return { count: (rows[0] && rows[0].cnt) || 0, error: null };
+      }
+
+      const cols = state.columns === '*'
+        ? '*'
+        : state.columns.split(',').map((c) => quoteIdent(c.trim())).join(', ');
+
+      let sql = `SELECT ${cols} FROM ${quoteIdent(state.table)}${where}`;
+      const params = [...state.params];
+      if (state.orderCol) {
+        sql += ` ORDER BY ${quoteIdent(state.orderCol)} ${state.orderAsc ? 'ASC' : 'DESC'}`;
+      }
+      if (state.rangeFrom != null && state.rangeTo != null) {
+        const rowLimit = state.rangeTo - state.rangeFrom + 1;
+        params.push(rowLimit);
+        sql += ` LIMIT $${params.length}`;
+        params.push(state.rangeFrom);
+        sql += ` OFFSET $${params.length}`;
+      }
+      const { rows } = await db.query(sql, params);
+      return { data: rows, error: null };
+    } catch (error) {
+      return state.countMode ? { count: 0, error } : { data: null, error };
+    }
+  }
+
+  const builder = {
+    select(cols, opts) {
+      state.columns = cols;
+      if (opts && opts.count === 'exact' && opts.head) state.countMode = true;
+      return builder;
+    },
+    eq(col, val) { return pushCondition(col, '=', val); },
+    neq(col, val) { return pushCondition(col, '<>', val); },
+    gt(col, val) { return pushCondition(col, '>', val); },
+    gte(col, val) { return pushCondition(col, '>=', val); },
+    lt(col, val) { return pushCondition(col, '<', val); },
+    lte(col, val) { return pushCondition(col, '<=', val); },
+    ilike(col, pattern) { return pushCondition(col, 'ILIKE', pattern); },
+    in(col, arr) {
+      if (!arr || arr.length === 0) {
+        state.conditions.push('FALSE');
+        return builder;
+      }
+      const placeholders = arr.map((v) => { state.params.push(v); return `$${state.params.length}`; });
+      state.conditions.push(`${quoteIdent(col)} IN (${placeholders.join(', ')})`);
+      return builder;
+    },
+    or(filterStr) {
+      state.conditions.push(translateOrFilter(filterStr, state.params));
+      return builder;
+    },
+    order(col, opts = {}) {
+      state.orderCol = col;
+      state.orderAsc = opts.ascending !== false;
+      return builder;
+    },
+    range(from, to) {
+      state.rangeFrom = from;
+      state.rangeTo = to;
+      return builder;
+    },
+    then(resolve, reject) {
+      return run().then(resolve, reject);
+    },
+  };
+
+  return builder;
+}
+
+// Single RDS-backed stand-in for the old Project 2 / Project 3 Supabase clients —
+// both sets of tables now live in the same RDS instance.
+const rdsClient = { from: rdsFrom };
+
 async function countRows(client, table, applyFilters) {
-  if (!client) throw new Error('data source is not configured');
   let query = client.from(table).select('*', { count: 'exact', head: true });
   query = applyFilters(query);
   const { count, error } = await query;
@@ -139,7 +258,6 @@ async function countRows(client, table, applyFilters) {
 const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : Infinity;
 
 async function fetchRows(client, table, columns, applyFilters, orderColumn, limit = MAX_WEEKLY_ROWS) {
-  if (!client) throw new Error('data source is not configured');
   const cap = (limit == null || !Number.isFinite(Number(limit))) ? Infinity : Math.max(1, Number(limit));
   const pageSize = 1000;
   const all = [];
@@ -183,23 +301,20 @@ async function getLocationScope(location) {
   const rows = [];
   // RDS (was supabaseAdmin)
   try {
-    const { data } = await db.query(
+    const { rows: data } = await db.query(
       `SELECT device_id, coach_no, "Train_no", technical_id, "Actual_id" FROM coaches_railway WHERE LOWER("Location") = LOWER($1)`,
       [location]
     );
     if (data) rows.push(...data);
   } catch (_) {}
-  // supabaseOld (Project 2)
-  if (supabaseOld) {
-    try {
-      const { data, error } = await supabaseOld
-        .from('coaches_railway')
-        .select('device_id,coach_no,Train_no,technical_id,Actual_id')
-        .ilike('Location', location);
-      if (error) throw error;
-      rows.push(...(data || []));
-    } catch (_) {}
-  }
+  // Project 2 — now in RDS as p2_coaches_railway (renamed to avoid clash with Project 1's coaches_railway)
+  try {
+    const { data, error } = await rdsFrom('p2_coaches_railway')
+      .select('device_id,coach_no,Train_no,technical_id,Actual_id')
+      .ilike('Location', location);
+    if (error) throw error;
+    rows.push(...(data || []));
+  } catch (_) {}
 
   const unique = (values) => [...new Set(values.filter((value) => value != null && String(value).trim() !== ''))];
   return {
@@ -303,9 +418,9 @@ async function buildBrakeBinding(ctx) {
       .lt('timestamp', ctx.period.endIso);
 
   const [readings, eventsCount, faults] = await Promise.all([
-    safeCount(supabaseOld, 'bpc_pressure', apply),
-    safeCount(supabaseOld, 'event_publish', apply),
-    safeCount(supabaseOld, 'brake_fault_event', apply),
+    safeCount(rdsClient, 'bpc_pressure', apply),
+    safeCount(rdsClient, 'event_publish', apply),
+    safeCount(rdsClient, 'brake_fault_event', apply),
   ]);
 
   const effectiveTotal = readings.value > 0 ? readings.value : eventsCount.value;
@@ -315,9 +430,9 @@ async function buildBrakeBinding(ctx) {
   }
 
   const [bpcRows, eventRows, faultRows] = await Promise.all([
-    readings.value > 0 ? safeRows(supabaseOld, 'bpc_pressure', 'timestamp,coach_no,device_id,bp,fp,cr,bc,brake_status,brake_fault,brake_duration', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
-    readings.value === 0 && eventsCount.value > 0 ? safeRows(supabaseOld, 'event_publish', 'timestamp,coach_no,device_id,event_status,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
-    safeRows(supabaseOld, 'brake_fault_event', 'timestamp,coach_no,device_id,fault_name,fault_duration,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS),
+    readings.value > 0 ? safeRows(rdsClient, 'bpc_pressure', 'timestamp,coach_no,device_id,bp,fp,cr,bc,brake_status,brake_fault,brake_duration', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
+    readings.value === 0 && eventsCount.value > 0 ? safeRows(rdsClient, 'event_publish', 'timestamp,coach_no,device_id,event_status,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS) : Promise.resolve({ value: [], error: null }),
+    safeRows(rdsClient, 'brake_fault_event', 'timestamp,coach_no,device_id,fault_name,fault_duration,event_message', apply, 'timestamp', MAX_WEEKLY_ROWS),
   ]);
 
   const combinedRows = [];
@@ -367,10 +482,10 @@ async function buildHotAxleSection1(ctx) {
       .lt('created_at', ctx.period.endIso);
 
   const [total, abnormal, sample] = await Promise.all([
-    safeCount(supabaseOld, 'hams_data', apply),
-    safeCount(supabaseOld, 'hams_data', (query) => apply(query).neq('temp_state', 'Normal')),
+    safeCount(rdsClient, 'hams_data', apply),
+    safeCount(rdsClient, 'hams_data', (query) => apply(query).neq('temp_state', 'Normal')),
     ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
-      supabaseOld,
+      rdsClient,
       'hams_data',
       'created_at,device_id,temperature,temp_state,battery_status',
       apply,
@@ -406,9 +521,8 @@ async function buildHotAxleSection1(ctx) {
 
 async function rdsCount(table, whereClause, params = []) {
   try {
-    const { data, error } = await db.query(`SELECT COUNT(*)::int AS cnt FROM ${table} WHERE ${whereClause}`, params);
-    if (error) throw error;
-    return { value: (data && data[0] ? data[0].cnt : 0), error: null };
+    const { rows } = await db.query(`SELECT COUNT(*)::int AS cnt FROM ${table} WHERE ${whereClause}`, params);
+    return { value: (rows && rows[0] ? rows[0].cnt : 0), error: null };
   } catch (err) {
     return { value: 0, error: err.message };
   }
@@ -417,12 +531,11 @@ async function rdsCount(table, whereClause, params = []) {
 async function rdsRows(table, columns, whereClause, params, orderCol, limit) {
   try {
     const cap = (limit == null || !Number.isFinite(Number(limit))) ? 100000 : Math.max(1, Number(limit));
-    const { data, error } = await db.query(
+    const { rows } = await db.query(
       `SELECT ${columns} FROM ${table} WHERE ${whereClause} ORDER BY ${orderCol} DESC LIMIT $${params.length + 1}`,
       [...params, cap]
     );
-    if (error) throw error;
-    return { value: data || [], error: null };
+    return { value: rows || [], error: null };
   } catch (err) {
     return { value: [], error: err.message };
   }
@@ -481,10 +594,10 @@ async function buildAcp(ctx) {
       .lt('created_at', ctx.period.endIso);
 
   const [total, critical, rows] = await Promise.all([
-    safeCount(supabaseAcp, 'railway_acp_data', apply),
-    safeCount(supabaseAcp, 'railway_acp_data', (query) => apply(query).gt('count_value', 0)),
+    safeCount(rdsClient, 'railway_acp_data', apply),
+    safeCount(rdsClient, 'railway_acp_data', (query) => apply(query).gt('count_value', 0)),
     ctx.countsOnly ? Promise.resolve({ value: [], error: null }) : safeRows(
-      supabaseAcp,
+      rdsClient,
       'railway_acp_data',
       'created_at,metric_timestamp,loc_name,asset_name,coach_no,count_value,device_id',
       apply,
@@ -521,8 +634,8 @@ async function buildOdour(ctx) {
       .lt('timestamp', ctx.period.endIso);
 
   const [total, registered, candidates] = await Promise.all([
-    safeCount(supabaseAcp, 'bad_odour_data', apply),
-    safeCount(supabaseAcp, 'coaches_Bad_Odour', (query) => query.ilike('location', ctx.location)),
+    safeCount(rdsClient, 'bad_odour_data', apply),
+    safeCount(rdsClient, 'coaches_Bad_Odour', (query) => query.ilike('location', ctx.location)),
     fetchOdourAlertCandidates(apply),
   ]);
 
@@ -536,7 +649,7 @@ async function buildOdour(ctx) {
   }
 
   const allReadings = await safeRows(
-    supabaseAcp,
+    rdsClient,
     'bad_odour_data',
     'timestamp,device_ID,Coach_ID,Coach_no,Train_No,voc_index,h2s_ppm,nh3_ppm,methane_ppm,temperature,humidity',
     apply,
@@ -591,7 +704,7 @@ async function fetchOdourAlertCandidates(apply) {
   try {
     for (let from = 0; from < ODOUR_CANDIDATE_CAP; from += pageSize) {
       const query = apply(
-        supabaseAcp
+        rdsClient
           .from('bad_odour_data')
           .select('timestamp,device_ID,Coach_ID,Coach_no,Train_No,voc_index,h2s_ppm,nh3_ppm,methane_ppm')
       )

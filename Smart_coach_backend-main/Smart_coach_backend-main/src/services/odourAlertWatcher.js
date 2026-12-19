@@ -25,7 +25,6 @@
  *    was already known before the restart. Only readings seen after startup
  *    can trigger a real alert.
  */
-const acpSupabase = require('../config/supabaseAcp');
 const db = require('../config/rdsDb');
 const { broadcastPushNotification, UNREGISTERED_LOCATION } = require('../utils/notificationService');
 const { evaluateOdourReading } = require('../utils/odourIndex');
@@ -66,7 +65,7 @@ let _coachCacheAt = 0;
 async function refreshCoachCache() {
   if (Date.now() - _coachCacheAt < 10 * 60 * 1000 && _coachCache.size > 0) return;
   try {
-    const { data, error } = await acpSupabase.from(COACHES_TABLE).select('*');
+    const { data, error } = await db.select(COACHES_TABLE, {});
     if (error) throw error;
     const next = new Map();
     (data || []).forEach((c) => { if (c.device_ID) next.set(c.device_ID, c); });
@@ -214,7 +213,7 @@ async function processRows(rows, prime = false) {
   }
 }
 
-const SELECT_COLS = 'id, timestamp, device_ID, Coach_ID, Coach_no, Train_No, location, voc_index, nh3_ppm, h2s_ppm, methane_ppm, Status_VOC';
+const SELECT_COLS = '"id", "timestamp", "device_ID", "Coach_ID", "Coach_no", "Train_No", "location", "voc_index", "nh3_ppm", "h2s_ppm", "methane_ppm", "Status_VOC"';
 
 async function seed() {
   // Replay the most recent readings to silently rebuild in-memory state (which
@@ -222,22 +221,16 @@ async function seed() {
   // dispatches, so a restart/redeploy never re-notifies for a condition that
   // was already known before the restart. Only readings seen after startup
   // (the poll loop below) can trigger a real alert.
-  const { data, error } = await acpSupabase
-    .from(TABLE)
-    .select(SELECT_COLS)
-    .order('id', { ascending: false })
-    .limit(SEED_ROWS);
-  if (error) throw error;
+  const { rows: data } = await db.query(
+    `SELECT ${SELECT_COLS} FROM "${TABLE}" ORDER BY "id" DESC LIMIT $1`,
+    [SEED_ROWS]
+  );
   const rows = (data || []).reverse();
   if (rows.length === 0) { _lastId = 0; return; }
   await processRows(rows, true);
 }
 
 async function startOdourAlertWatcher() {
-  if (!acpSupabase) {
-    console.warn('[OdourAlertWatcher] ACP/Odour Supabase not configured. Skipping watcher.');
-    return;
-  }
   console.log('📡 [OdourAlertWatcher] Starting Bad Odour alert watcher...');
   await refreshCoachCache();
   try {
@@ -254,13 +247,10 @@ async function startOdourAlertWatcher() {
     try {
       await refreshCoachCache();
       if (_lastId == null) { await seed(); return; }
-      const { data, error } = await acpSupabase
-        .from(TABLE)
-        .select(SELECT_COLS)
-        .gt('id', _lastId)
-        .order('id', { ascending: true })
-        .limit(BATCH_LIMIT);
-      if (error) throw error;
+      const { rows: data } = await db.query(
+        `SELECT ${SELECT_COLS} FROM "${TABLE}" WHERE "id" > $1 ORDER BY "id" ASC LIMIT $2`,
+        [_lastId, BATCH_LIMIT]
+      );
       await processRows(data || []);
     } catch (err) {
       console.error('[OdourAlertWatcher] Poll error:', err.message);

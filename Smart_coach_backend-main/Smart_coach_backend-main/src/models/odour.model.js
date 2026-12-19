@@ -1,5 +1,4 @@
-const _acpSupabase = require('../config/supabaseAcp');
-const acpSupabase = _acpSupabase || { from: () => ({ select: () => ({ order: () => ({ in: () => ({ then: (r) => r({ data: [], error: null }), catch: () => {} }) }) }), insert: () => ({ select: () => ({ then: (r) => r({ data: [], error: null }), catch: () => {} }) }) }) };
+const db = require('../config/rdsDb');
 
 const _odour2Supabase = require('../config/supabaseOdour2');
 const odour2Supabase = _odour2Supabase || null;
@@ -14,10 +13,7 @@ const SECTION2_TABLE = 'odour_management_live';
 class OdourModel {
     async saveLog(data) {
         try {
-            const { data: inserted, error } = await acpSupabase
-                .from(TABLE)
-                .insert([data])
-                .select();
+            const { data: inserted, error } = await db.insert(TABLE, [data]);
 
             if (error) throw error;
             if (!inserted || !inserted[0]) throw new Error("Insert returned no data");
@@ -116,15 +112,9 @@ class OdourModel {
                 normalizedLoc = 'Nagpur';
             }
 
-            let coachesQuery = acpSupabase
-                .from(SECTION1_COACHES_TABLE)
-                .select('*');
-
-            if (normalizedLoc) {
-                coachesQuery = coachesQuery.ilike('location', `%${normalizedLoc}%`);
-            }
-
-            const { data: coaches, error: coachesError } = await coachesQuery;
+            const { data: coaches, error: coachesError } = await db.select(SECTION1_COACHES_TABLE, {
+                whereIlike: normalizedLoc ? { location: `%${normalizedLoc}%` } : {}
+            });
             if (coachesError) throw coachesError;
 
             const registeredDeviceIds = (coaches || []).map(c => c.device_ID).filter(Boolean);
@@ -137,12 +127,11 @@ class OdourModel {
             // until the next successful poll.
             let data = [];
             try {
-                const { data: readings, error } = await acpSupabase
-                    .from(SECTION1_TABLE)
-                    .select('*')
-                    .in('device_ID', registeredDeviceIds)
-                    .order('timestamp', { ascending: false })
-                    .limit(500);
+                const { data: readings, error } = await db.select(SECTION1_TABLE, {
+                    whereIn: { device_ID: registeredDeviceIds },
+                    orderBy: { column: 'timestamp', ascending: false },
+                    limit: 500
+                });
                 if (error) throw error;
                 data = readings || [];
             } catch (readingErr) {
@@ -330,12 +319,12 @@ class OdourModel {
                 return this._getSection1HistoryDateRange(deviceId, startDate, endDate);
             }
 
-            const { data, error } = await acpSupabase
-                .from(SECTION1_TABLE)
-                .select('timestamp, voc_index, h2s_ppm, nh3_ppm, methane_ppm, temperature, humidity')
-                .eq('device_ID', deviceId)
-                .order('timestamp', { ascending: false })
-                .limit(limit);
+            const { data, error } = await db.select(SECTION1_TABLE, {
+                columns: ['timestamp', 'voc_index', 'h2s_ppm', 'nh3_ppm', 'methane_ppm', 'temperature', 'humidity'],
+                where: { device_ID: deviceId },
+                orderBy: { column: 'timestamp', ascending: false },
+                limit
+            });
             if (error) throw error;
             const mapped = (data || []).slice().reverse().map((r) => ({
                 timestamp: r.timestamp,
@@ -369,18 +358,23 @@ class OdourModel {
             let lastId = 0;
 
             while (true) {
-                const { data, error } = await acpSupabase
-                    .from(SECTION1_TABLE)
-                    .select('id, timestamp, voc_index, h2s_ppm, nh3_ppm, methane_ppm, temperature, humidity')
-                    .eq('device_ID', deviceId)
-                    .gte('timestamp', dayStart)
-                    .lt('timestamp', dayEnd)
-                    .gt('id', lastId)
-                    .order('id', { ascending: true })
-                    .limit(1000);
+                let rows, error;
+                try {
+                    const result = await db.query(
+                        `SELECT "id", "timestamp", "voc_index", "h2s_ppm", "nh3_ppm", "methane_ppm", "temperature", "humidity"
+                         FROM "${SECTION1_TABLE}"
+                         WHERE "device_ID" = $1 AND "timestamp" >= $2 AND "timestamp" < $3 AND "id" > $4
+                         ORDER BY "id" ASC
+                         LIMIT 1000`,
+                        [deviceId, dayStart, dayEnd, lastId]
+                    );
+                    rows = result.rows;
+                } catch (err) {
+                    error = err;
+                }
                 if (error) { console.error('Report chunk error:', error.message); break; }
-                if (!data || data.length === 0) break;
-                for (const r of data) {
+                if (!rows || rows.length === 0) break;
+                for (const r of rows) {
                     all.push({
                         timestamp: r.timestamp,
                         odour_index: computeOdourIndex(r),
@@ -395,8 +389,8 @@ class OdourModel {
                         odour_status: overallLevel(r),
                     });
                 }
-                lastId = data[data.length - 1].id;
-                if (data.length < 1000) break;
+                lastId = rows[rows.length - 1].id;
+                if (rows.length < 1000) break;
             }
         }
         return all;
@@ -461,11 +455,9 @@ class OdourModel {
                 normalizedLoc = 'Nagpur';
             }
 
-            let coachesQuery = acpSupabase.from(SECTION1_COACHES_TABLE).select('*');
-            if (normalizedLoc) {
-                coachesQuery = coachesQuery.ilike('location', `%${normalizedLoc}%`);
-            }
-            const { data: coaches, error: coachesError } = await coachesQuery;
+            const { data: coaches, error: coachesError } = await db.select(SECTION1_COACHES_TABLE, {
+                whereIlike: normalizedLoc ? { location: `%${normalizedLoc}%` } : {}
+            });
             if (coachesError) throw coachesError;
 
             const devices = (coaches || []).filter(c => c.device_ID);
@@ -494,16 +486,19 @@ class OdourModel {
         try {
             if (!deviceId || !startDate || !endDate) return { buckets: [], totalRaw: 0 };
 
-            // Try Supabase RPC first (server-side aggregation in PostgreSQL — scales to any device count)
+            // Try the server-side aggregation function first (scales to any device count)
             const t0 = Date.now();
             try {
-                const { data: rpcData, error: rpcError } = await acpSupabase.rpc('aggregate_odour_history', {
-                    p_device_id: deviceId,
-                    p_start_date: new Date(startDate).toISOString(),
-                    p_end_date: new Date(endDate).toISOString(),
-                    p_bucket_minutes: bucketMinutes,
-                });
-                if (!rpcError && rpcData && rpcData.length > 0) {
+                const { rows: rpcData } = await db.query(
+                    `SELECT * FROM aggregate_odour_history(
+                        p_device_id => $1,
+                        p_start_date => $2,
+                        p_end_date => $3,
+                        p_bucket_minutes => $4
+                    )`,
+                    [deviceId, new Date(startDate).toISOString(), new Date(endDate).toISOString(), bucketMinutes]
+                );
+                if (rpcData && rpcData.length > 0) {
                     let totalRaw = 0;
                     const buckets = rpcData.map(r => {
                         totalRaw += Number(r.readings_count || 0);
@@ -526,7 +521,6 @@ class OdourModel {
                     console.log(`[OdourModel] RPC aggregation: ${buckets.length} buckets, ${totalRaw} raw rows for ${deviceId} in ${Date.now() - t0}ms`);
                     return { buckets, totalRaw, bucketMinutes };
                 }
-                if (rpcError) console.warn(`[OdourModel] RPC returned error for ${deviceId}: ${rpcError.message}`);
             } catch (rpcErr) {
                 console.warn(`[OdourModel] RPC failed for ${deviceId} in ${Date.now() - t0}ms, falling back to JS: ${rpcErr.message}`);
             }
@@ -593,11 +587,9 @@ class OdourModel {
             }
             console.log(`[OdourModel] getAggregatedReportData: rawLocation="${location}", normalizedLoc="${normalizedLoc}"`);
 
-            let coachesQuery = acpSupabase.from(SECTION1_COACHES_TABLE).select('*');
-            if (normalizedLoc) {
-                coachesQuery = coachesQuery.ilike('location', `%${normalizedLoc}%`);
-            }
-            const { data: coaches, error: coachesError } = await coachesQuery;
+            const { data: coaches, error: coachesError } = await db.select(SECTION1_COACHES_TABLE, {
+                whereIlike: normalizedLoc ? { location: `%${normalizedLoc}%` } : {}
+            });
             if (coachesError) {
                 console.error(`[OdourModel] coachesQuery error: ${coachesError.message}`);
                 throw coachesError;
@@ -631,11 +623,10 @@ class OdourModel {
     async getCoachesByDeviceIds(deviceIds) {
         try {
             if (!deviceIds || deviceIds.length === 0) return [];
-            const { data, error } = await acpSupabase
-                .from(TABLE)
-                .select('*')
-                .in('device_id', deviceIds)
-                .order('timestamp', { ascending: false });
+            const { data, error } = await db.select(TABLE, {
+                whereIn: { device_id: deviceIds },
+                orderBy: { column: 'timestamp', ascending: false }
+            });
 
             if (error) throw error;
             return data || [];

@@ -1,27 +1,4 @@
-const _acpSupabase = require('../config/supabaseAcp');
-
-const nullResponse = { data: [], error: null };
-const noopChain = () => {};
-const chainedHandler = {
-    get(_t, prop) {
-        if (prop === 'then') return (resolve) => resolve(nullResponse);
-        if (prop === 'catch') return noopChain;
-        return () => new Proxy({}, chainedHandler);
-    }
-};
-const clientHandler = {
-    get(_t, prop) {
-        if (prop === 'then') return (resolve) => resolve(nullResponse);
-        if (prop === 'catch') return noopChain;
-        if (prop === 'from') return () => new Proxy({}, chainedHandler);
-        if (prop === 'channel') return () => ({ on: () => ({ subscribe: noopChain }) });
-        return () => new Proxy({}, chainedHandler);
-    }
-};
-const nullProxy = new Proxy({}, clientHandler);
-const acpSupabase = _acpSupabase || nullProxy;
-
-console.log('🔧 ACP Supabase client:', _acpSupabase ? 'real' : 'null proxy fallback');
+const db = require('../config/rdsDb');
 
 const TABLE = 'railway_acp_data';
 
@@ -58,17 +35,16 @@ const AcpModel = {
 
     getAllLogs: async () => {
         try {
-            const { data, error } = await acpSupabase
-                .from(TABLE)
-                .select('id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at')
-                .not('loc_name', 'is', null)
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS')
-                .order('created_at', { ascending: false })
-                .limit(100);
+            const { rows } = await db.query(
+                `SELECT id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at
+                 FROM "${TABLE}"
+                 WHERE loc_name IS NOT NULL AND asset_name IS NOT NULL AND msg_type = $1
+                 ORDER BY created_at DESC
+                 LIMIT 100`,
+                ['METRICS']
+            );
 
-            if (error) throw error;
-            return (data || []).map(row => ({
+            return (rows || []).map(row => ({
                 log_id: row.id,
                 last_updated: row.created_at,
                 raw_asset_name: row.asset_name || null,
@@ -101,22 +77,19 @@ const AcpModel = {
 
     getUniqueTrains: async () => {
         try {
-            const { data, error } = await acpSupabase
-                .from(TABLE)
-                .select('loc_name')
-                .not('loc_name', 'is', null)
-                .eq('msg_type', 'METRICS');
-            if (error) throw error;
-            let names = (data || []).map(r => r.loc_name).filter(Boolean);
+            const { rows } = await db.query(
+                `SELECT loc_name FROM "${TABLE}" WHERE loc_name IS NOT NULL AND msg_type = $1`,
+                ['METRICS']
+            );
+            let names = (rows || []).map(r => r.loc_name).filter(Boolean);
             if (names.length < 2) {
-                const { data: d2, error: e2 } = await acpSupabase
-                    .from(TABLE)
-                    .select('loc_name, asset_name, metric_timestamp')
-                    .not('loc_name', 'is', null)
-                    .not('asset_name', 'is', null)
-                    .eq('msg_type', 'METRICS')
-                    .order('metric_timestamp', { ascending: false });
-                if (!e2 && d2) {
+                const { rows: d2 } = await db.query(
+                    `SELECT loc_name, asset_name, metric_timestamp FROM "${TABLE}"
+                     WHERE loc_name IS NOT NULL AND asset_name IS NOT NULL AND msg_type = $1
+                     ORDER BY metric_timestamp DESC`,
+                    ['METRICS']
+                );
+                if (d2) {
                     const latest = {};
                     for (const row of d2) {
                         const cn = extractCoachNo(row.asset_name);
@@ -137,15 +110,14 @@ const AcpModel = {
 
     getCoachTypesByTrain: async (trainNo) => {
         try {
-            let query = acpSupabase
-                .from(TABLE)
-                .select('asset_name')
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS');
-            if (trainNo) query = query.eq('loc_name', trainNo);
-            const { data, error } = await query;
-            if (error) throw error;
-            const unique = [...new Set((data || []).map(r => extractCoachNo(r.asset_name)).filter(Boolean))];
+            const params = ['METRICS'];
+            let sql = `SELECT asset_name FROM "${TABLE}" WHERE asset_name IS NOT NULL AND msg_type = $1`;
+            if (trainNo) {
+                params.push(trainNo);
+                sql += ` AND loc_name = $${params.length}`;
+            }
+            const { rows } = await db.query(sql, params);
+            const unique = [...new Set((rows || []).map(r => extractCoachNo(r.asset_name)).filter(Boolean))];
             return unique.map(v => ({ comm_coach_no: v }));
         } catch (error) {
             console.error("Error fetching coach types:", error.message);
@@ -155,22 +127,20 @@ const AcpModel = {
 
     getCoachNumbers: async (trainNo, coachType) => {
         try {
-            let query = acpSupabase
-                .from(TABLE)
-                .select('asset_name')
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS');
-            if (trainNo) query = query.eq('loc_name', trainNo);
+            const params = ['METRICS'];
+            let sql = `SELECT asset_name FROM "${TABLE}" WHERE asset_name IS NOT NULL AND msg_type = $1`;
+            if (trainNo) {
+                params.push(trainNo);
+                sql += ` AND loc_name = $${params.length}`;
+            }
             if (coachType && coachType.trim()) {
-                const all = await query;
-                if (all.error) throw all.error;
-                const filtered = (all.data || []).filter(r => extractCoachNo(r.asset_name) === coachType);
+                const { rows } = await db.query(sql, params);
+                const filtered = (rows || []).filter(r => extractCoachNo(r.asset_name) === coachType);
                 const unique = [...new Set(filtered.map(r => extractCoachNo(r.asset_name)).filter(Boolean))];
                 return unique.map(v => ({ tech_coach_no: v }));
             }
-            const { data, error } = await query;
-            if (error) throw error;
-            const unique = [...new Set((data || []).map(r => extractCoachNo(r.asset_name)).filter(Boolean))];
+            const { rows } = await db.query(sql, params);
+            const unique = [...new Set((rows || []).map(r => extractCoachNo(r.asset_name)).filter(Boolean))];
             return unique.map(v => ({ tech_coach_no: v }));
         } catch (error) {
             console.error("Error fetching coach numbers:", error.message);
@@ -180,15 +150,14 @@ const AcpModel = {
 
     getSummaryLogs: async () => {
         try {
-            const { data, error } = await acpSupabase
-                .from(TABLE)
-                .select('id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at')
-                .not('loc_name', 'is', null)
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS')
-                .order('created_at', { ascending: false });
+            const { rows: data } = await db.query(
+                `SELECT id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at
+                 FROM "${TABLE}"
+                 WHERE loc_name IS NOT NULL AND asset_name IS NOT NULL AND msg_type = $1
+                 ORDER BY created_at DESC`,
+                ['METRICS']
+            );
 
-            if (error) throw error;
             if (!data || data.length === 0) return [];
 
             const grouped = {};
@@ -234,24 +203,25 @@ const AcpModel = {
 
     getCoachAcpHistory: async (techCoachNo, startDate, endDate, limit = 10000, offset = 0) => {
         try {
-            let query = acpSupabase
-                .from(TABLE)
-                .select('id, loc_name, asset_name, msg_type, metric_timestamp, count_value, device_id, created_at')
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS');
+            const params = ['METRICS'];
+            let sql = `SELECT id, loc_name, asset_name, msg_type, metric_timestamp, count_value, device_id, created_at
+                       FROM "${TABLE}"
+                       WHERE asset_name IS NOT NULL AND msg_type = $1`;
 
             if (startDate && endDate) {
-                query = query
-                    .gte('metric_timestamp', `${startDate}T00:00:00Z`)
-                    .lte('metric_timestamp', `${endDate}T23:59:59Z`);
+                params.push(`${startDate}T00:00:00Z`);
+                sql += ` AND metric_timestamp >= $${params.length}`;
+                params.push(`${endDate}T23:59:59Z`);
+                sql += ` AND metric_timestamp <= $${params.length}`;
             }
 
-            query = query
-                .order('metric_timestamp', { ascending: false })
-                .range(offset, offset + parseInt(limit) - 1);
+            sql += ` ORDER BY metric_timestamp DESC`;
+            params.push(parseInt(limit, 10));
+            sql += ` LIMIT $${params.length}`;
+            params.push(parseInt(offset, 10) || 0);
+            sql += ` OFFSET $${params.length}`;
 
-            const { data: rows, error } = await query;
-            if (error) throw error;
+            const { rows } = await db.query(sql, params);
 
             const rowsForCoach = (rows || []).filter(r => extractCoachNo(r.asset_name) === techCoachNo);
             const totalCount = rowsForCoach.length;
@@ -278,19 +248,19 @@ const AcpModel = {
 
     getFilteredLogs: async (trainNo, techCoachNo) => {
         try {
-            let query = acpSupabase
-                .from(TABLE)
-                .select('id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at')
-                .not('loc_name', 'is', null)
-                .not('asset_name', 'is', null)
-                .eq('msg_type', 'METRICS');
+            const params = ['METRICS'];
+            let sql = `SELECT id, loc_name, asset_name, msg_type, metric_timestamp, count_value, totalized_count, device_id, created_at
+                       FROM "${TABLE}"
+                       WHERE loc_name IS NOT NULL AND asset_name IS NOT NULL AND msg_type = $1`;
 
-            if (trainNo) query = query.eq('loc_name', trainNo);
+            if (trainNo) {
+                params.push(trainNo);
+                sql += ` AND loc_name = $${params.length}`;
+            }
 
-            query = query.order('created_at', { ascending: false }).limit(10000);
+            sql += ` ORDER BY created_at DESC LIMIT 10000`;
 
-            const { data, error } = await query;
-            if (error) throw error;
+            const { rows: data } = await db.query(sql, params);
             if (!data || data.length === 0) return [];
 
             const rows = techCoachNo

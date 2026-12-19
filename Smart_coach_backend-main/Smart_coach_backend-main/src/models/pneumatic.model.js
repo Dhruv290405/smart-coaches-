@@ -1,8 +1,8 @@
-const supabase = require('../config/supabaseOld');
 const db = require('../config/rdsDb');
+const rbac = require('../utils/rbac');
 
-const PNEUMATIC_COLUMNS_BP = `timestamp, bp, fp, cr, bc, brake_status, brake_duration, brake_fault, coach_no, device_id, brake_applied_time, brake_released_time`;
-const PRESSURE_COLUMNS_PL = `timestamp, bp_pressure, coach_number, device_id, brake_applied_time, brake_released_time`;
+const PNEUMATIC_COLUMNS_BP = ['timestamp', 'bp', 'fp', 'cr', 'bc', 'brake_status', 'brake_duration', 'brake_fault', 'coach_no', 'device_id', 'brake_applied_time', 'brake_released_time'];
+const PRESSURE_COLUMNS_PL = ['timestamp', 'bp_pressure', 'coach_number', 'device_id', 'brake_applied_time', 'brake_released_time'];
 
 function normalizeRow(row) {
     if (!row) return row;
@@ -15,9 +15,6 @@ function normalizeRow(row) {
     return row;
 }
 
-const HISTORY_PAGE_SIZE = 1000;
-const HISTORY_PARALLEL_THRESHOLD = 5000;
-const HISTORY_PAGE_CONCURRENCY = 6;
 const MAX_HISTORY_ROWS = 50000;
 
 function getDateBounds(fromDate, toDate) {
@@ -48,80 +45,25 @@ function getDateBounds(fromDate, toDate) {
     return { start, endInclusive, endExclusive };
 }
 
-async function fetchSequentialRows(buildQuery, rowLimit) {
-    const rows = [];
-    for (let offset = 0; offset < rowLimit; offset += HISTORY_PAGE_SIZE) {
-        const end = Math.min(offset + HISTORY_PAGE_SIZE - 1, rowLimit - 1);
-        const { data, error } = await buildQuery().range(offset, end);
-        if (error) return { data: null, error };
-
-        const page = data || [];
-        rows.push(...page);
-        if (page.length < end - offset + 1) break;
+// Project 2's coaches_railway was migrated to RDS as "p2_coaches_railway" because
+// RDS already holds a Project 1 table of the same name. Try P2 first, then fall
+// back to Project 1's table (matches the pre-migration 2-tier cascade).
+async function fetchCoachLocations() {
+    let rows = [];
+    try {
+        const r = await db.query('SELECT "device_id", "Location" FROM "p2_coaches_railway"');
+        rows = r.rows;
+    } catch (e) { /* ignore */ }
+    if (!rows || rows.length === 0) {
+        try {
+            const r2 = await db.query('SELECT "device_id", "Location" FROM "coaches_railway"');
+            rows = r2.rows;
+        } catch (e) { /* ignore */ }
     }
-    return { data: rows, error: null };
-}
-
-async function fetchParallelRows(buildQuery, rowLimit) {
-    const pageCount = Math.ceil(rowLimit / HISTORY_PAGE_SIZE);
-    const pages = new Array(pageCount);
-    let nextPage = 0;
-    let stop = false;
-    let firstError = null;
-
-    const worker = async () => {
-        while (!stop) {
-            const pageIndex = nextPage++;
-            if (pageIndex >= pageCount) return;
-
-            const offset = pageIndex * HISTORY_PAGE_SIZE;
-            const end = Math.min(offset + HISTORY_PAGE_SIZE - 1, rowLimit - 1);
-            const { data, error } = await buildQuery().range(offset, end);
-
-            if (error) {
-                firstError = error;
-                stop = true;
-                return;
-            }
-
-            const page = data || [];
-            pages[pageIndex] = page;
-            if (page.length < end - offset + 1) stop = true;
-        }
-    };
-
-    const workerCount = Math.min(HISTORY_PAGE_CONCURRENCY, pageCount);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-    if (firstError) return { data: null, error: firstError };
-
-    const rows = [];
-    for (let index = 0; index < pageCount; index += 1) {
-        const page = pages[index];
-        if (!page || page.length === 0) break;
-        rows.push(...page);
-        if (page.length < HISTORY_PAGE_SIZE) break;
-    }
-    return { data: rows, error: null };
-}
-
-async function fetchPagedRows(buildQuery, rowLimit) {
-    if (rowLimit >= HISTORY_PARALLEL_THRESHOLD) {
-        return fetchParallelRows(buildQuery, rowLimit);
-    }
-    return fetchSequentialRows(buildQuery, rowLimit);
+    return rows || [];
 }
 
 const Pneumatic = {
-
-    applyScopeFilters: (query, user) => {
-        if (!user || require('../utils/rbac').isUnrestrictedUser(user)) return query;
-        const userLocation = user.division_name || user.region_name;
-        if (userLocation) {
-            return query.ilike('coaches_railway.Location', userLocation);
-        }
-        return query;
-    },
 
     getLatestReading: async (deviceId = null, user = null, limit = 10, offset = 0, fromDate = null, toDate = null) => {
         try {
@@ -130,24 +72,13 @@ const Pneumatic = {
             const rowLimit = Math.min(finalOffset + finalLimit, MAX_HISTORY_ROWS);
             const dateBounds = getDateBounds(fromDate, toDate);
 
-            let data = null;
-            let usedFallback = false;
             let authorizedDeviceIds = null;
 
-            const rbac = require('../utils/rbac');
             if (user && !rbac.isUnrestrictedUser(user)) {
                 const userLoc = rbac.getUserLocation(user);
                 if (!userLoc) return [];
 
-                let allowedCoachRows = [];
-                if (supabase) {
-                    const { data: rows } = await supabase.from('coaches_railway').select('device_id, Location');
-                    if (rows && rows.length > 0) allowedCoachRows = rows;
-                }
-                if (allowedCoachRows.length === 0) {
-                    const { rows: rdsRows } = await db.query('SELECT "device_id", "Location" FROM "coaches_railway"');
-                    if (rdsRows && rdsRows.length > 0) allowedCoachRows = rdsRows;
-                }
+                const allowedCoachRows = await fetchCoachLocations();
 
                 const normUserLoc = String(userLoc).trim().toLowerCase();
                 const matchesLoc = (loc) => {
@@ -175,46 +106,39 @@ const Pneumatic = {
                 if (deviceId && !authorizedDeviceIds.includes(deviceId)) return [];
             }
 
-            const buildQuery = (client, table, columns) => () => {
-                let query = client.from(table).select(columns);
-                if (deviceId) query = query.eq('device_id', deviceId);
-                if (authorizedDeviceIds) query = query.in('device_id', authorizedDeviceIds);
-                if (dateBounds.start) query = query.gte('timestamp', dateBounds.start);
-                if (dateBounds.endExclusive) query = query.lt('timestamp', dateBounds.endExclusive);
-                else if (dateBounds.endInclusive) query = query.lte('timestamp', dateBounds.endInclusive);
-                return query.order('timestamp', { ascending: false });
+            const buildConds = (params) => {
+                const conds = [];
+                if (deviceId) { params.push(deviceId); conds.push(`"device_id" = $${params.length}`); }
+                if (authorizedDeviceIds) {
+                    const ph = authorizedDeviceIds.map(d => { params.push(d); return `$${params.length}`; });
+                    conds.push(`"device_id" IN (${ph.join(', ')})`);
+                }
+                if (dateBounds.start) { params.push(dateBounds.start); conds.push(`"timestamp" >= $${params.length}`); }
+                if (dateBounds.endExclusive) { params.push(dateBounds.endExclusive); conds.push(`"timestamp" < $${params.length}`); }
+                else if (dateBounds.endInclusive) { params.push(dateBounds.endInclusive); conds.push(`"timestamp" <= $${params.length}`); }
+                return conds;
             };
 
-            if (supabase) {
-                const primary = await fetchPagedRows(
-                    buildQuery(supabase, 'bpc_pressure', PNEUMATIC_COLUMNS_BP),
-                    rowLimit
-                );
+            let data = null;
 
-                if (primary.data && primary.data.length > 0) {
-                    data = primary.data.map(normalizeRow);
-                } else if (primary.error && (primary.error.code === '42P01' || primary.error.message?.includes('does not exist') || primary.error.message?.includes('not found'))) {
-                    usedFallback = true;
-                } else if (primary.error) {
-                    usedFallback = true;
-                }
-            } else {
-                usedFallback = true;
+            try {
+                const params = [];
+                const conds = buildConds(params);
+                let sql = `SELECT ${PNEUMATIC_COLUMNS_BP.map(c => `"${c}"`).join(', ')} FROM "bpc_pressure"`;
+                if (conds.length) sql += ` WHERE ${conds.join(' AND ')}`;
+                params.push(rowLimit);
+                sql += ` ORDER BY "timestamp" DESC LIMIT $${params.length}`;
+                const { rows } = await db.query(sql, params);
+                if (rows && rows.length > 0) data = rows.map(normalizeRow);
+            } catch (e) {
+                console.warn('bpc_pressure query error:', e.message);
             }
 
-            if (!data && usedFallback) {
+            if (!data) {
                 try {
                     const fbParams = [];
-                    const fbConds = [];
-                    if (deviceId) { fbParams.push(deviceId); fbConds.push(`"device_id" = $${fbParams.length}`); }
-                    if (authorizedDeviceIds) {
-                        const ph = authorizedDeviceIds.map(d => { fbParams.push(d); return `$${fbParams.length}`; });
-                        fbConds.push(`"device_id" IN (${ph.join(', ')})`);
-                    }
-                    if (dateBounds.start) { fbParams.push(dateBounds.start); fbConds.push(`"timestamp" >= $${fbParams.length}`); }
-                    if (dateBounds.endExclusive) { fbParams.push(dateBounds.endExclusive); fbConds.push(`"timestamp" < $${fbParams.length}`); }
-                    else if (dateBounds.endInclusive) { fbParams.push(dateBounds.endInclusive); fbConds.push(`"timestamp" <= $${fbParams.length}`); }
-                    let fbSql = `SELECT ${PRESSURE_COLUMNS_PL} FROM "pressure_logs"`;
+                    const fbConds = buildConds(fbParams);
+                    let fbSql = `SELECT ${PRESSURE_COLUMNS_PL.map(c => `"${c}"`).join(', ')} FROM "pressure_logs"`;
                     if (fbConds.length) fbSql += ` WHERE ${fbConds.join(' AND ')}`;
                     fbParams.push(rowLimit);
                     fbSql += ` ORDER BY "timestamp" DESC LIMIT $${fbParams.length}`;
@@ -237,23 +161,25 @@ const Pneumatic = {
 
     getHistory: async (limit = 30, user = null) => {
         try {
+            const finalLimit = Math.max(parseInt(limit, 10) || 30, 1);
             let data = null;
-            let usedFallback = false;
 
-            if (supabase) {
-                const { data: pData, error: pErr } = await supabase.from('bpc_pressure').select(`timestamp, bp, fp, cr, bc, brake_status, device_id`);
-                if (pData && pData.length > 0) {
-                    data = pData.map(normalizeRow);
-                } else {
-                    usedFallback = true;
-                }
-            } else {
-                usedFallback = true;
+            try {
+                const { rows } = await db.query(
+                    `SELECT "timestamp", "bp", "fp", "cr", "bc", "brake_status", "device_id" FROM "bpc_pressure" ORDER BY "timestamp" DESC LIMIT $1`,
+                    [finalLimit]
+                );
+                if (rows && rows.length > 0) data = rows.map(normalizeRow);
+            } catch (e) {
+                console.warn('bpc_pressure getHistory error:', e.message);
             }
 
-            if (!data && usedFallback) {
+            if (!data) {
                 try {
-                    const { rows: fbData } = await db.query('SELECT "timestamp", "bp_pressure", "device_id", "coach_number" AS "coach_no" FROM "pressure_logs"');
+                    const { rows: fbData } = await db.query(
+                        'SELECT "timestamp", "bp_pressure", "device_id", "coach_number" AS "coach_no" FROM "pressure_logs" ORDER BY "timestamp" DESC LIMIT $1',
+                        [finalLimit]
+                    );
                     data = (fbData || []).map(normalizeRow);
                 } catch (fbErr) {
                     console.warn("pressure_logs fallback error:", fbErr.message);
@@ -265,15 +191,7 @@ const Pneumatic = {
             if (user && user.role_id !== 1) {
                 const userLoc = user.division_name || user.region_name;
                 if (userLoc) {
-                    let allowedDevices = null;
-                    if (!usedFallback && supabase) {
-                        const r = await supabase.from('coaches_railway').select('device_id').ilike('Location', userLoc);
-                        allowedDevices = r.data;
-                    }
-                    if (!allowedDevices || allowedDevices.length === 0) {
-                        const { rows: rdsDevices } = await db.query('SELECT "device_id" FROM "coaches_railway" WHERE "Location" ILIKE $1', [userLoc]);
-                        allowedDevices = rdsDevices;
-                    }
+                    const allowedDevices = await fetchCoachLocationsByLoc(userLoc);
                     if (allowedDevices && allowedDevices.length > 0) {
                         const deviceIds = allowedDevices.map(d => d.device_id);
                         data = data.filter(r => deviceIds.includes(r.device_id));
@@ -284,12 +202,27 @@ const Pneumatic = {
             }
 
             data.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-            return data.slice(0, limit);
+            return data.slice(0, finalLimit);
         } catch (err) {
             console.error("Model Error [getHistory]:", err.message);
             return [];
         }
     }
 };
+
+async function fetchCoachLocationsByLoc(userLoc) {
+    let rows = [];
+    try {
+        const r = await db.query('SELECT "device_id" FROM "p2_coaches_railway" WHERE "Location" ILIKE $1', [userLoc]);
+        rows = r.rows;
+    } catch (e) { /* ignore */ }
+    if (!rows || rows.length === 0) {
+        try {
+            const r2 = await db.query('SELECT "device_id" FROM "coaches_railway" WHERE "Location" ILIKE $1', [userLoc]);
+            rows = r2.rows;
+        } catch (e) { /* ignore */ }
+    }
+    return rows || [];
+}
 
 module.exports = Pneumatic;

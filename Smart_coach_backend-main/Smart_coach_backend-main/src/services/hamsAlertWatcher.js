@@ -1,7 +1,7 @@
 /**
  * 24/7 HAMS (Hot Axle Section 1) alert watcher.
  *
- * HAMS sensors write directly into hams_data (Project 2 / supabaseOld) via
+ * HAMS sensors write directly into hams_data (Project 2, now in RDS) via
  * Lambda and never call the backend, so alerts must be raised by polling.
  *
  * Thresholds (Indian Railway standard):
@@ -13,7 +13,6 @@
  * Only master_id HAMS-M1-001 is live (hardcoded).
  * 2-hour dedup per device + level. Re-arm after 3 consecutive normal readings.
  */
-const supabaseOld = require('../config/supabaseOld');
 const db = require('../config/rdsDb');
 const { broadcastPushNotification, UNREGISTERED_LOCATION } = require('../utils/notificationService');
 const { formatIST } = require('./brakeFaultWatcher');
@@ -171,23 +170,16 @@ async function processRows(rows) {
 }
 
 async function seed() {
-  const { data, error } = await supabaseOld
-    .from(TABLE)
-    .select('*')
-    .eq('master_id', 'HAMS-M1-001')
-    .order('id', { ascending: false })
-    .limit(SEED_ROWS);
-  if (error) throw error;
+  const { rows: data } = await db.query(
+    `SELECT * FROM ${TABLE} WHERE master_id = $1 ORDER BY id DESC LIMIT $2`,
+    ['HAMS-M1-001', SEED_ROWS]
+  );
   const rows = (data || []).reverse();
   if (rows.length === 0) { _lastId = 0; return; }
   await processRows(rows);
 }
 
 async function startHamsAlertWatcher() {
-  if (!supabaseOld) {
-    console.warn('[HAMSAlertWatcher] supabaseOld not configured. Skipping watcher.');
-    return;
-  }
   console.log('[HAMSAlertWatcher] Starting HAMS Hot Axle alert watcher...');
   await refreshMeta();
   try {
@@ -204,14 +196,10 @@ async function startHamsAlertWatcher() {
     try {
       await refreshMeta();
       if (_lastId == null) { await seed(); return; }
-      const { data, error } = await supabaseOld
-        .from(TABLE)
-        .select('*')
-        .eq('master_id', 'HAMS-M1-001')
-        .gt('id', _lastId)
-        .order('id', { ascending: true })
-        .limit(BATCH_LIMIT);
-      if (error) throw error;
+      const { rows: data } = await db.query(
+        `SELECT * FROM ${TABLE} WHERE master_id = $1 AND id > $2 ORDER BY id ASC LIMIT $3`,
+        ['HAMS-M1-001', _lastId, BATCH_LIMIT]
+      );
       await processRows(data || []);
     } catch (err) {
       console.error('[HAMSAlertWatcher] Poll error:', err.message);

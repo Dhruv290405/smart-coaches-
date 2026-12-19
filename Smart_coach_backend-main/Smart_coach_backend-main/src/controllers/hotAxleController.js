@@ -1,7 +1,6 @@
 const HotAxleModel = require("../models/hotAxle.model");
 const db = require("../config/rdsDb");
 const rbac = require("../utils/rbac");
-const sOld = require('../config/supabaseOld');
 const { broadcastPushNotification } = require("../utils/notificationService");
 
 async function getRailwayTechnicalIds() {
@@ -15,19 +14,15 @@ async function getRailwayTechnicalIds() {
         'Raspberry4_3': '211245'
     };
     const railwayMeta = { ...deviceMapping };
-    if (sOld) {
-        try {
-            const { data: regs } = await sOld
-                .from('coaches_railway')
-                .select('technical_id, device_id');
-            for (const reg of (regs || [])) {
-                if (reg.device_id) {
-                    railwayMeta[reg.device_id] = reg.technical_id;
-                }
+    try {
+        const { rows: regs } = await db.query('SELECT "technical_id", "device_id" FROM "p2_coaches_railway"');
+        for (const reg of (regs || [])) {
+            if (reg.device_id) {
+                railwayMeta[reg.device_id] = reg.technical_id;
             }
-        } catch (e) {
-            console.error("Error fetching coaches_railway:", e.message);
         }
+    } catch (e) {
+        console.error("Error fetching coaches_railway:", e.message);
     }
     return railwayMeta;
 }
@@ -211,11 +206,6 @@ const hotAxleController = {
         }
 
         if (isHams) {
-            const sOld = require('../config/supabaseOld');
-            if (!sOld) {
-                return res.status(500).json({ success: false, message: "Old Supabase not configured" });
-            }
-
             // Fetch HAMS registration metadata from coaches_hams - match by actual_id
             // coaches_hams schema: id, technical_id, coach_no, device_id, train_no, location, actual_id
             // device_id here = brake binding device (SCBB-NP-003)
@@ -238,37 +228,37 @@ const hotAxleController = {
 
             const coachTypeFromDB = 'LWSCZ - AC';
 
-            let query = sOld.from('hams_data')
-                .select('*')
-                .eq('master_id', dbMasterId);
+            let hamsSql = 'SELECT * FROM "hams_data" WHERE "master_id" = $1';
+            const hamsParams = [dbMasterId];
+            let hamsIdx = 2;
 
             // Filter by specific sensor device if provided
             if (deviceId && deviceId !== 'All') {
-                query = query.eq('device_id', deviceId);
+                hamsSql += ` AND "device_id" = $${hamsIdx++}`;
+                hamsParams.push(deviceId);
             }
 
             if (startDate && endDate) {
-                query = query
-                    .gte('created_at', `${startDate}T00:00:00`)
-                    .lte('created_at', `${endDate}T23:59:59`);
+                hamsSql += ` AND "created_at" >= $${hamsIdx++} AND "created_at" <= $${hamsIdx++}`;
+                hamsParams.push(`${startDate}T00:00:00`, `${endDate}T23:59:59`);
             }
 
-            let { data, error } = await query
-                .order('created_at', { ascending: false })
-                .limit(10000);
+            hamsSql += ' ORDER BY "created_at" DESC LIMIT 10000';
+
+            let { rows: data } = await db.query(hamsSql, hamsParams);
 
             if ((!data || data.length === 0) && startDate && endDate) {
-                let fbQuery = sOld.from('hams_data')
-                    .select('*')
-                    .eq('master_id', dbMasterId);
+                let fbSql = 'SELECT * FROM "hams_data" WHERE "master_id" = $1';
+                const fbParams = [dbMasterId];
+                let fbIdx = 2;
                 if (deviceId && deviceId !== 'All') {
-                    fbQuery = fbQuery.eq('device_id', deviceId);
+                    fbSql += ` AND "device_id" = $${fbIdx++}`;
+                    fbParams.push(deviceId);
                 }
-                const fbRes = await fbQuery
-                    .order('created_at', { ascending: false })
-                    .limit(10000);
-                if (fbRes.data && fbRes.data.length > 0) {
-                    data = fbRes.data;
+                fbSql += ' ORDER BY "created_at" DESC LIMIT 10000';
+                const fbRes = await db.query(fbSql, fbParams);
+                if (fbRes.rows && fbRes.rows.length > 0) {
+                    data = fbRes.rows;
                 }
             }
 
@@ -282,8 +272,6 @@ const hotAxleController = {
             const brakeDeviceId = isHamsM1 ? 'SCBB-NP-26-003' : (hamsReg?.device_id || '');
             const location = hamsReg?.location || 'N/A';
             const coachType = coachTypeFromDB;
-
-            if (error) throw error;
 
             const grouped = {};
             for (let d of (data || [])) {
@@ -664,11 +652,6 @@ const hotAxleController = {
             const hasSection2 = rbac.isModuleLocationOwner(req.user, 'hot_axle_section2');
 
             if (hasSection1) {
-                const supabaseOld = require('../config/supabaseOld');
-                if (!supabaseOld) {
-                    return res.status(500).json({ success: false, message: "Old Supabase not configured" });
-                }
-
                 // Use coaches_hams as the registration source for Section 1 HAMS devices
                 const { rows: hamsRegs } = await db.query('SELECT "coach_no", "train_no", "technical_id", "location", "actual_id", "device_id" FROM "coaches_hams"');
 
@@ -708,25 +691,26 @@ const hotAxleController = {
                 const hamsDeviceIds = ['HAMS001', 'HAMS002', 'HAMS003', 'HAMS004', 'HAMS005', 'HAMS006', 'HAMS008', 'HAMS009'];
                 const latestRows = [];
                 for (const devId of hamsDeviceIds) {
-                    let { data, error } = await supabaseOld
-                        .from('hams_data')
-                        .select('*')
-                        .eq('device_id', devId)
-                        .eq('master_id', masterId)
-                        .gt('temperature', 0)
-                        .order('created_at', { ascending: false })
-                        .limit(1);
-                    if (error) continue;
+                    let data;
+                    try {
+                        const result = await db.query(
+                            'SELECT * FROM "hams_data" WHERE "device_id" = $1 AND "master_id" = $2 AND "temperature" > 0 ORDER BY "created_at" DESC LIMIT 1',
+                            [devId, masterId]
+                        );
+                        data = result.rows;
+                    } catch (e) {
+                        continue;
+                    }
                     if (!data || data.length === 0) {
-                        const fallback = await supabaseOld
-                            .from('hams_data')
-                            .select('*')
-                            .eq('device_id', devId)
-                            .eq('master_id', masterId)
-                            .order('created_at', { ascending: false })
-                            .limit(1);
-                        if (fallback.error) continue;
-                        data = fallback.data;
+                        try {
+                            const fallback = await db.query(
+                                'SELECT * FROM "hams_data" WHERE "device_id" = $1 AND "master_id" = $2 ORDER BY "created_at" DESC LIMIT 1',
+                                [devId, masterId]
+                            );
+                            data = fallback.rows;
+                        } catch (e) {
+                            continue;
+                        }
                     }
                     if (data && data.length > 0) latestRows.push(data[0]);
                 }
