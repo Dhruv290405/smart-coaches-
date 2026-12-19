@@ -110,12 +110,11 @@ function evaluate(row) {
 async function recentlySent(title) {
   try {
     const since = new Date(Date.now() - REMINDER_MS).toISOString();
-    const { data, error } = await db.query(
+    const { rows } = await db.query(
       `SELECT id FROM user_notifications WHERE type = $1 AND title = $2 AND created_at >= $3 LIMIT 1`,
       ['HOT_AXLE', title, since]
     );
-    if (error) return false;
-    return (data || []).length > 0;
+    return (rows || []).length > 0;
   } catch (_) {
     return false;
   }

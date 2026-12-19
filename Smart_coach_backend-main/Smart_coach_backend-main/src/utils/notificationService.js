@@ -186,30 +186,20 @@ function userMatchesScope(user, moduleKey, location) {
  * given module (and optional location).
  */
 async function resolveRecipients(moduleKey, location = null) {
-  const { data: rows, error } = await db.query(
+  const { rows } = await db.query(
     `SELECT id, fcm_token, user_id FROM user_fcm_tokens ORDER BY id DESC`
   );
 
-  if (error) {
-    console.error("❌ Failed to fetch FCM tokens:", error.message);
-    return { tokens: [], userIds: [] };
-  }
-
-  const { data: users, error: userErr } = await db.query(`
+  const { rows: users } = await db.query(`
     SELECT u.user_id, u.email, u.role_id,
            z.name AS zone_name, d.name AS division_name, r.name AS region_name
     FROM user_master u
-    LEFT JOIN zone_master z ON z.id = u.zone_id
+    LEFT JOIN zone_master z ON z.zone_id = u.zone_id
     LEFT JOIN division_master d ON d.id = u.division_id
     LEFT JOIN region_master r ON r.id = u.region_id
     WHERE LOWER(u.approval_status) = 'approved'
   `);
   console.log("[push-debug] moduleKey=" + moduleKey + " location=" + location + " tokenRows=" + (rows || []).length + " approvedUsers=" + (users || []).length);
-
-  if (userErr) {
-    console.error("❌ Failed to fetch users for notification scoping:", userErr.message);
-    return { tokens: [], userIds: [] };
-  }
 
   const allowedUserIds = new Set();
   for (const u of (users || [])) {
@@ -349,11 +339,11 @@ let _cachedTesterId = null;
 async function getTesterUserId() {
   if (_cachedTesterId) return _cachedTesterId;
   try {
-    const { data } = await db.query(
+    const { rows } = await db.query(
       `SELECT user_id FROM user_master WHERE email = $1 LIMIT 1`,
       ['tester@example.com']
     );
-    if (data && data[0]?.user_id) _cachedTesterId = data[0].user_id;
+    if (rows && rows[0]?.user_id) _cachedTesterId = rows[0].user_id;
   } catch (_) {}
   return _cachedTesterId;
 }
@@ -362,11 +352,7 @@ async function saveInAppNotifications(title, body, type, userIds) {
   try {
     let ids = userIds ? [...userIds] : null;
     if (!ids) {
-      const { data: rows, error } = await db.query(`SELECT user_id FROM user_fcm_tokens`);
-      if (error) {
-        console.error("❌ Failed to fetch users for notifications:", error.message);
-        return;
-      }
+      const { rows } = await db.query(`SELECT user_id FROM user_fcm_tokens`);
       ids = [...new Set((rows || []).map((r) => r.user_id).filter((u) => u != null))];
     }
     // During testing phase, ensure tester@example.com receives in-app notifications
@@ -377,12 +363,11 @@ async function saveInAppNotifications(title, body, type, userIds) {
     if (!ids || ids.length === 0) return;
 
     const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-    const { data: recent, error: recentError } = await db.query(
+    const { rows: recent } = await db.query(
       `SELECT user_id FROM user_notifications
        WHERE user_id = ANY($1) AND title = $2 AND message = $3 AND type = $4 AND created_at >= $5`,
       [ids, title, body, type, cutoff]
     );
-    if (recentError) throw recentError;
 
     const recentIds = new Set((recent || []).map((row) => row.user_id));
     const freshIds = ids.filter((uid) => !recentIds.has(uid));
@@ -394,11 +379,10 @@ async function saveInAppNotifications(title, body, type, userIds) {
       values.push(uid, title, body, type);
       return `($${off+1}, $${off+2}, $${off+3}, $${off+4}, false)`;
     });
-    const { error: insErr } = await db.query(
+    await db.query(
       `INSERT INTO user_notifications (user_id, title, message, type, is_read) VALUES ${placeholders.join(', ')}`,
       values
     );
-    if (insErr) console.error("❌ Failed to save in-app notifications:", insErr.message);
   } catch (err) {
     console.error("❌ saveInAppNotifications error:", err.message);
   }

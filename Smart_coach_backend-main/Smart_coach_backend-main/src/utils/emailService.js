@@ -138,7 +138,7 @@ async function getEmailsForUsers(userIds, location = null) {
     SELECT u.user_id, u.email, u.first_name, u.role_id,
            z.name AS zone_name, d.name AS division_name, r.name AS region_name
     FROM user_master u
-    LEFT JOIN zone_master z ON z.id = u.zone_id
+    LEFT JOIN zone_master z ON z.zone_id = u.zone_id
     LEFT JOIN division_master d ON d.id = u.division_id
     LEFT JOIN region_master r ON r.id = u.region_id
     WHERE LOWER(u.approval_status) = 'approved'`;
@@ -153,11 +153,7 @@ async function getEmailsForUsers(userIds, location = null) {
     }
   }
 
-  const { data, error } = await db.query(sql, params);
-  if (error) {
-    console.error('[EMAIL] Failed to fetch recipient emails:', error.message);
-    return [];
-  }
+  const { rows: data } = await db.query(sql, params);
   // Dedupe by email (admin may also appear in FCM user list)
   const seen = new Set();
   const unique = (data || []).filter((u) => {

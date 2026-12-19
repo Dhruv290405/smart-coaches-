@@ -41,7 +41,7 @@ async function getRecipients(location, severity, targetUserIds = null) {
     LEFT JOIN role_master rm ON rm.id = u.role_id
     LEFT JOIN division_master d ON d.id = u.division_id
     LEFT JOIN region_master r ON r.id = u.region_id
-    LEFT JOIN zone_master z ON z.id = u.zone_id
+    LEFT JOIN zone_master z ON z.zone_id = u.zone_id
     WHERE u.mobile_number IS NOT NULL AND LOWER(u.approval_status) = 'approved'`;
   const params = [];
 
@@ -50,11 +50,8 @@ async function getRecipients(location, severity, targetUserIds = null) {
     sql += ` AND u.user_id = ANY($${params.length})`;
   }
 
-  const { data: users, error } = await db.query(sql, params);
-  if (error || !users) {
-    console.error('❌ [SMS] Error fetching recipients:', error?.message);
-    return [];
-  }
+  const { rows: users } = await db.query(sql, params);
+  if (!users) return [];
 
   // If specific authorized user IDs were passed, filter only for valid phone numbers
   if (targetUserIds && targetUserIds.length > 0) {
