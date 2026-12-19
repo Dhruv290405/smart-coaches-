@@ -34,7 +34,7 @@ class SensorModel extends BaseModel {
 
     const sensorIds = sensorRows.map(s => s.sensor_type_id);
     const categoryIds = [...new Set(sensorRows.filter(s => s.category).map(s => s.category))];
-    const userIds = [...new Set(sensorRows.flatMap(s => [s.created_by, s.updated_by].filter(Boolean)))];
+    const userIds = [...new Set(sensorRows.flatMap(s => [s.created_by, s.updated_by].filter(v => v && /^\d+$/.test(String(v)))))];
 
     let catMap = {};
     if (categoryIds.length > 0) {
@@ -62,7 +62,7 @@ class SensorModel extends BaseModel {
     const { rows: deviceRows } = await db.query(
       `SELECT sdm."sensor_id", sdm."device_id", dm."device_id" AS "d_device_id", dm."short_name", dm."full_name"
        FROM "sensor_device_mapping" sdm
-       JOIN "device_master" dm ON dm."device_id" = sdm."device_id"
+       JOIN "device_master" dm ON dm."device_id" = sdm."device_id"::text
        WHERE sdm."sensor_id" IN (${sph.join(',')})`, sensorIds
     );
 
