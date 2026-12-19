@@ -38,9 +38,9 @@ async function getRecipients(location, severity, targetUserIds = null) {
     SELECT u.user_id, u.first_name, u.email, u.mobile_number, u.role_id,
            rm.name AS role_name, d.name AS division_name, r.name AS region_name, z.name AS zone_name
     FROM user_master u
-    LEFT JOIN role_master rm ON rm.id = u.role_id
-    LEFT JOIN division_master d ON d.id = u.division_id
-    LEFT JOIN region_master r ON r.id = u.region_id
+    LEFT JOIN role_master rm ON rm.role_id = u.role_id
+    LEFT JOIN division_master d ON d.division_id = u.division_id
+    LEFT JOIN region_master r ON r.region_id = u.region_id
     LEFT JOIN zone_master z ON z.zone_id = u.zone_id
     WHERE u.mobile_number IS NOT NULL AND LOWER(u.approval_status) = 'approved'`;
   const params = [];

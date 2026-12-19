@@ -195,8 +195,8 @@ async function resolveRecipients(moduleKey, location = null) {
            z.name AS zone_name, d.name AS division_name, r.name AS region_name
     FROM user_master u
     LEFT JOIN zone_master z ON z.zone_id = u.zone_id
-    LEFT JOIN division_master d ON d.id = u.division_id
-    LEFT JOIN region_master r ON r.id = u.region_id
+    LEFT JOIN division_master d ON d.division_id = u.division_id
+    LEFT JOIN region_master r ON r.region_id = u.region_id
     WHERE LOWER(u.approval_status) = 'approved'
   `);
   console.log("[push-debug] moduleKey=" + moduleKey + " location=" + location + " tokenRows=" + (rows || []).length + " approvedUsers=" + (users || []).length);
