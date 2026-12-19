@@ -655,15 +655,17 @@ const hotAxleController = {
                 // Use coaches_hams as the registration source for Section 1 HAMS devices
                 const { rows: hamsRegs } = await db.query('SELECT "coach_no", "train_no", "technical_id", "location", "actual_id", "device_id" FROM "coaches_hams"');
 
-                // Fetch coach types from coaches_railway
-                const { rows: railRegs } = await db.query('SELECT "device_id", "coach_type" FROM "coaches_railway"');
-                
+                // Fetch coach types from coaches_railway (column doesn't exist on this
+                // table; best-effort only, falls back to 'B1' below when unavailable).
                 const railCoachTypeMap = {};
-                for (const r of (railRegs || [])) {
-                    if (r.device_id && r.coach_type) {
-                        railCoachTypeMap[r.device_id] = r.coach_type;
+                try {
+                    const { rows: railRegs } = await db.query('SELECT "device_id", "coach_type" FROM "coaches_railway"');
+                    for (const r of (railRegs || [])) {
+                        if (r.device_id && r.coach_type) {
+                            railCoachTypeMap[r.device_id] = r.coach_type;
+                        }
                     }
-                }
+                } catch (e) { /* coach_type column not present; use fallback below */ }
 
                 // Build a lookup for coach-level meta (use first valid entry as master fallback for now)
                 // Also build an axle-level device ID map: actual_id -> device_id
