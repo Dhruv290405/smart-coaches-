@@ -10,7 +10,7 @@ const DLT_TEMPLATE_ID = process.env.DLT_TEMPLATE_ID || '1077529980085199915';
 // division. It matches no division, so only unrestricted accounts (tester /
 // system administrators) receive the alert - never another division's users.
 const UNREGISTERED_LOCATION = 'Unregistered Device';
-const DLT_CONTENT_TEMPLATE = `SmartCoaches Railway Coach Monitoring Alert: {#var#}. Immediate action required for coach safety. Please check dashboard immediately. -Mirtha technology`;
+const DLT_CONTENT_TEMPLATE = `SmartCoaches Railway Coach Monitoring Alert: {#var#}. Immediate action required for train safety. Check dashboard now. -Mirtha technology`;
 
 /**
  * Evaluates whether an alert qualifies for cellular SMS dispatch
@@ -48,15 +48,19 @@ function shouldSendSmsForAlert(type, payload = {}, severity = 'warning') {
 
 /**
  * Builds the exact SMS message fitting the approved DLT content template:
- * SmartCoaches Railway Coach Monitoring Alert: {#var#}. Immediate action required for coach safety. Please check dashboard immediately. -Mirtha technology
+ * SmartCoaches Railway Coach Monitoring Alert: {#var#}. Immediate action required for train safety. Check dashboard now. -Mirtha technology
  *
- * Formats variable as: Alert: {Fault_Name} in Train {Train_No}, Coach_Unique Id {Coach_No}
+ * The {#var#} is capped at MAX_SMS_VAR_LEN so the full message never exceeds
+ * 160 chars (GSM-7 single-segment limit) — every alert costs exactly 1 SMS
+ * credit, never 2.
  */
+const MAX_SMS_VAR_LEN = 30;
+
 function getShortFaultLabel(title, type, severity) {
   const str = `${type || ''} ${title || ''}`.toUpperCase();
-  if (str.includes('BRAKE') || str.includes('BINDING')) return 'Brake Binding';
-  if (str.includes('OVERCHARGE') || str.includes('CR_OVERCHARGE')) return 'CR Overcharge';
-  if (str.includes('EMERGENCY')) return 'Emergency Brake';
+  if (str.includes('BRAKE') || str.includes('BINDING')) return 'Brake Bind';
+  if (str.includes('OVERCHARGE') || str.includes('CR_OVERCHARGE')) return 'CR Ovrchrg';
+  if (str.includes('EMERGENCY')) return 'Emerg Brake';
   if (str.includes('DV') && str.includes('DEFECT')) return 'DV BC Defect';
   if (str.includes('HOT_AXLE') || str.includes('HOT AXLE') || str.includes('AXLE')) return 'Hot Axle';
   if (str.includes('ODOUR') || str.includes('ODOR')) return 'Bad Odour';
@@ -65,7 +69,7 @@ function getShortFaultLabel(title, type, severity) {
   if (str.includes('DIESEL') || str.includes('FUEL')) return 'Low Diesel';
   let clean = String(title || 'Alert').trim().replace(/^Alert:\s*/i, '');
   if (clean.includes(' in Train')) clean = clean.split(' in Train')[0].trim();
-  if (clean.length > 14) clean = clean.slice(0, 14).trim();
+  if (clean.length > 10) clean = clean.slice(0, 10).trim();
   return clean || 'Critical Alert';
 }
 
@@ -74,9 +78,12 @@ function buildDltSmsMessage(title, data = {}) {
   const trainNo = data.train_no || data.Train_no || data.train_number || '';
   const coachNo = data.coach_no || data.coach_number || data.coachNo || '';
   let variableText = faultLabel;
-  if (trainNo) variableText += ` Train ${trainNo}`;
-  if (coachNo) variableText += ` Coach ${coachNo}`;
-  return `SmartCoaches Railway Coach Monitoring Alert: ${variableText}. Immediate action required for coach safety. Please check dashboard immediately. -Mirtha technology`;
+  if (trainNo) variableText += ` ${trainNo}`;
+  if (coachNo) variableText += ` ${coachNo}`;
+  if (variableText.length > MAX_SMS_VAR_LEN) {
+    variableText = variableText.slice(0, MAX_SMS_VAR_LEN).trim();
+  }
+  return `SmartCoaches Railway Coach Monitoring Alert: ${variableText}. Immediate action required for train safety. Check dashboard now. -Mirtha technology`;
 }
 
 /**
