@@ -76,10 +76,23 @@ function getShortFaultLabel(title, type, severity) {
 function buildDltSmsMessage(title, data = {}) {
   const faultLabel = getShortFaultLabel(title, data.type || data.module || data.fault_name || '', data.severity);
   const trainNo = data.train_no || data.Train_no || data.train_number || '';
-  const coachNo = data.coach_no || data.coach_number || data.coachNo || '';
+  let coachNo = data.coach_no || data.coach_number || data.coachNo || '';
+
   let variableText = faultLabel;
   if (trainNo) variableText += ` ${trainNo}`;
-  if (coachNo) variableText += ` ${coachNo}`;
+
+  if (coachNo) {
+    const remaining = MAX_SMS_VAR_LEN - (variableText.length + 1); // +1 for the space before coachNo
+    if (remaining > 0) {
+      if (coachNo.length > remaining) {
+        // Some devices send coach_number as "<coach type> - COACH_01" instead of
+        // just "COACH_01". Keep the TAIL (the actual coach id field staff need),
+        // not the head (a verbose type prefix), when it has to be trimmed.
+        coachNo = coachNo.slice(-remaining).replace(/^[\s.,-]+/, '');
+      }
+      variableText += ` ${coachNo}`;
+    }
+  }
   if (variableText.length > MAX_SMS_VAR_LEN) {
     variableText = variableText.slice(0, MAX_SMS_VAR_LEN).trim();
   }
