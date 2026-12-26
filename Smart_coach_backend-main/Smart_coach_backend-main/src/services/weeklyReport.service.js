@@ -255,7 +255,7 @@ async function countRows(client, table, applyFilters) {
   return count || 0;
 }
 
-const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : Infinity;
+const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : 50000;
 
 async function fetchRows(client, table, columns, applyFilters, orderColumn, limit = MAX_WEEKLY_ROWS) {
   const cap = (limit == null || !Number.isFinite(Number(limit))) ? Infinity : Math.max(1, Number(limit));
@@ -1448,7 +1448,8 @@ function startWeeklyReportScheduler() {
     }
   };
 
-  tick();
+  // Skip the immediate tick on startup — only run on the interval.
+  // This prevents OOM crash loops when the server restarts during the report window.
   const timer = setInterval(tick, 60 * 1000);
   if (timer.unref) timer.unref();
   console.log(`[WEEKLY REPORT] Scheduler enabled for day=${day} ${hour}:${String(minute).padStart(2, '0')} IST`);
