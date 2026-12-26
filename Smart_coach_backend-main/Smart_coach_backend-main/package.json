@@ -4,7 +4,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node index.js",
+    "start": "node --max-old-space-size=1536 index.js",
     "dev": "nodemon index.js",
     "db:setup": "node scripts/setup-db.js"
   },
