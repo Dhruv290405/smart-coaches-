@@ -255,7 +255,7 @@ async function countRows(client, table, applyFilters) {
   return count || 0;
 }
 
-const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : Infinity;
+const MAX_WEEKLY_ROWS = process.env.WEEKLY_REPORT_MAX_ROWS ? parseInt(process.env.WEEKLY_REPORT_MAX_ROWS, 10) : 50000;
 
 async function fetchRows(client, table, columns, applyFilters, orderColumn, limit = MAX_WEEKLY_ROWS) {
   const cap = (limit == null || !Number.isFinite(Number(limit))) ? Infinity : Math.max(1, Number(limit));
@@ -1375,6 +1375,10 @@ async function sendWeeklyReports(options = {}) {
       failed,
       modules: report.modules.map((module) => module.key),
     });
+
+    report = null;
+    attachments = null;
+    if (global.gc) global.gc();
   }
 
   return { sent, period: period.label, results };
